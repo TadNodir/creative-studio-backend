@@ -5,12 +5,13 @@ import { AppError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
 import { downloadUrlToR2 } from '../lib/r2.js';
 import { getEnv } from '../env.js';
-import { guessMimeTypeFromUrl } from '../lib/http.js';
-import { renderQueue } from '../lib/queue.js';
+import { guessMimeTypeFromUrl, redactUrlSecrets } from '../lib/http.js';
+import { assertRenderQueueCapacity, renderQueue } from '../lib/queue.js';
 import { resolveBusiness } from './business-resolver.js';
 import { getDeterministicPlaceholderImages } from './placeholders.js';
 import { scrapeWebsiteMetadata } from './scraper.js';
 import { buildInitialProjectSpec } from './spec-builder.js';
+import { assertProjectSpecMediaUrlsSafe } from './spec-security.js';
 
 export async function generateProjectFromUrl(url: string): Promise<{ projectId: string; spec: ProjectSpec }> {
   let scraped:
@@ -54,6 +55,7 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
   });
 
   projectSpecSchema.parse(spec);
+  await assertProjectSpecMediaUrlsSafe(spec);
 
   await prisma.project.update({
     where: { id: project.id },
@@ -118,6 +120,7 @@ export async function generateProjectFromBusiness(input: { query?: string; place
   });
 
   projectSpecSchema.parse(spec);
+  await assertProjectSpecMediaUrlsSafe(spec);
   await prisma.project.update({
     where: { id: project.id },
     data: { specJson: spec as Prisma.InputJsonValue },
@@ -148,6 +151,7 @@ export async function getProjectWithRelations(projectId: string) {
 
 export async function updateProjectSpec(projectId: string, spec: ProjectSpec, enqueuePreview?: boolean) {
   projectSpecSchema.parse(spec);
+  await assertProjectSpecMediaUrlsSafe(spec);
   const project = await prisma.project.findUnique({ where: { id: projectId }, select: { id: true } });
   if (!project) {
     throw new AppError(404, 'Project not found');
@@ -163,8 +167,25 @@ export async function updateProjectSpec(projectId: string, spec: ProjectSpec, en
 }
 
 export async function createRenderJobAndQueue(projectId: string, kind: 'preview' | 'final') {
-  const project = await prisma.project.findUnique({ where: { id: projectId }, select: { id: true } });
+  const project = await prisma.project.findUnique({ where: { id: projectId }, select: { id: true, specJson: true } });
   if (!project) throw new AppError(404, 'Project not found');
+  const spec = projectSpecSchema.parse(project.specJson);
+  await assertProjectSpecMediaUrlsSafe(spec);
+  await assertRenderQueueCapacity();
+
+  const inflightMax = getEnv().RENDER_PER_PROJECT_INFLIGHT_MAX;
+  const existingInflight = await prisma.renderJob.findMany({
+    where: {
+      projectId,
+      kind,
+      status: { in: ['queued', 'running'] },
+    },
+    orderBy: { createdAt: 'desc' },
+    take: inflightMax,
+  });
+  if (existingInflight.length >= inflightMax && existingInflight[0]) {
+    return existingInflight[0].id;
+  }
 
   const renderJob = await prisma.renderJob.create({
     data: {
@@ -201,13 +222,16 @@ async function downloadAndPersistImages(input: DownloadAndPersistImagesInput) {
 
   for (const url of selected) {
     try {
-      const uploaded = await downloadUrlToR2(url, input.prefix);
+      const uploaded = await downloadUrlToR2(url, input.prefix, {
+        maxBytes: 10 * 1024 * 1024,
+        allowedMimePrefixes: ['image/'],
+      });
       const asset = await prisma.asset.create({
         data: {
           projectId: input.projectId,
           type: 'image',
           source: input.source,
-          originalUrl: url,
+          originalUrl: redactUrlSecrets(url) ?? null,
           r2Key: uploaded.r2Key,
           mimeType: uploaded.mimeType,
         },
@@ -241,7 +265,7 @@ async function persistRemoteImageUrlsAsAssets(
         projectId,
         type: 'image',
         source,
-        originalUrl: url,
+        originalUrl: redactUrlSecrets(url) ?? null,
         r2Key: key,
         mimeType: guessMimeTypeFromUrl(url),
       },

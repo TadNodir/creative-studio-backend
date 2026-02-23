@@ -1,5 +1,5 @@
 import * as cheerio from 'cheerio';
-import { fetchWithRetry } from '../lib/http.js';
+import { fetchWithRetry, readResponseBufferLimited } from '../lib/http.js';
 
 type ScrapedImageCandidate = {
   url: string;
@@ -31,7 +31,11 @@ export async function scrapeWebsiteMetadata(inputUrl: string): Promise<UrlScrape
     throw new Error(`Failed to fetch URL (${response.status})`);
   }
 
-  const html = await response.text();
+  const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
+  if (contentType && !contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) {
+    throw new Error(`Unsupported content type: ${contentType}`);
+  }
+  const html = (await readResponseBufferLimited(response, 2 * 1024 * 1024)).toString('utf8');
   const $ = cheerio.load(html);
   const baseUrl = new URL(normalizedUrl);
 

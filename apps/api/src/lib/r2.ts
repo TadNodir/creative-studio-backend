@@ -2,7 +2,7 @@ import { HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, extname } from 'node:path';
 import { getEnv } from '../env.js';
-import { fetchWithRetry, guessMimeTypeFromUrl } from './http.js';
+import { fetchWithRetry, guessMimeTypeFromUrl, readResponseBufferLimited } from './http.js';
 
 const env = getEnv();
 
@@ -56,6 +56,7 @@ export function makeR2Key(prefix: string, sourceName: string, fallbackExt?: stri
 export async function downloadUrlToR2(
   url: string,
   keyPrefix: string,
+  options: { maxBytes?: number; allowedMimePrefixes?: string[] } = {},
 ): Promise<{ publicUrl: string; r2Key: string; mimeType: string; bytes: number }> {
   const response = await fetchWithRetry(url, {
     timeoutMs: 15_000,
@@ -69,10 +70,16 @@ export async function downloadUrlToR2(
     throw new Error(`Failed downloading ${url}: ${response.status}`);
   }
 
-  const arrayBuffer = await response.arrayBuffer();
-  const buffer = Buffer.from(arrayBuffer);
+  const maxBytes = options.maxBytes ?? 10 * 1024 * 1024;
+  const buffer = await readResponseBufferLimited(response, maxBytes);
   const headerContentType = response.headers.get('content-type')?.split(';')[0]?.trim();
   const mimeType = headerContentType || guessMimeTypeFromUrl(url);
+  if (options.allowedMimePrefixes?.length) {
+    const allowed = options.allowedMimePrefixes.some((prefix) => mimeType.toLowerCase().startsWith(prefix.toLowerCase()));
+    if (!allowed) {
+      throw new Error(`Disallowed content type: ${mimeType}`);
+    }
+  }
   const ext = mimeTypeToExt(mimeType);
   const urlHash = createHash('sha1').update(url).digest('hex').slice(0, 10);
   const r2Key = `${keyPrefix.replace(/\/$/, '')}/${urlHash}-${randomUUID()}${ext}`;

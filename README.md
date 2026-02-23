@@ -45,6 +45,13 @@ Copy `.env.example` to `.env` and fill values:
 - `REMOTION_SERVE_URL` (optional)
 - `PLAYWRIGHT_ENABLED` (optional, reserved)
 - `GOOGLE_PLACES_API_KEY` (optional)
+- `EXPORT_SIGNING_SECRET` (optional; used when `REQUIRE_SIGNED_EXPORTS=true`)
+- `EXPORT_SIGNING_MAX_SKEW_SEC` (default `300`)
+- `REQUIRE_SIGNED_EXPORTS` (default `false`)
+- `IDEMPOTENCY_TTL_SEC` (default `86400`)
+- `RENDER_QUEUE_MAX_WAITING` (default `200`)
+- `RENDER_QUEUE_MAX_ACTIVE` (default `10`)
+- `RENDER_PER_PROJECT_INFLIGHT_MAX` (default `2`)
 - `PORT` (defaults to `3001`)
 - `API_CORS_ORIGINS` (CSV; default includes `localhost:3000` and `localhost:5173`)
 
@@ -324,6 +331,7 @@ Queue final render:
 ```bash
 curl -X POST http://localhost:3001/api/projects/<PROJECT_ID>/export \
   -H "Content-Type: application/json" \
+  -H "Idempotency-Key: export-123" \
   -d "{\"kind\":\"final\"}"
 ```
 
@@ -359,3 +367,66 @@ The `ProjectSpec` includes the frontend-required shape plus optional media URLs:
 - Business generation is mocked deterministically unless `GOOGLE_PLACES_API_KEY` is present.
 - TTS generation is not implemented yet; the schema supports `ttsAssetUrl` for future integration.
 - Placeholder images are seeded to R2 on startup for deterministic fallback behavior.
+
+## Security Hardening (Implemented + Required Ops)
+
+Implemented in code:
+
+- Zod validation on request bodies and `ProjectSpec`
+- Fastify security headers via `@fastify/helmet`
+- Global + route-level rate limiting via `@fastify/rate-limit`
+- CORS allowlist
+- Multipart upload size caps + MIME allowlists
+- Upload magic-byte / file signature validation (PNG/JPEG/WebP/MP3/WAV)
+- Outbound fetch SSRF protections:
+  - only `http/https`
+  - no embedded credentials
+  - blocks localhost/private/reserved IPs (DNS-resolved too)
+  - safe redirect handling with redirect limit
+- Remote scrape/download size limits and timeouts
+- Redaction of sensitive URL query params (e.g. Google Places `key`) before persistence/serialization
+- Render-time validation of spec media URLs before worker fetches them
+- Redis-backed idempotency support on export requests (`Idempotency-Key`)
+- Queue backpressure limits and per-project inflight render caps
+- Optional HMAC request signing for export endpoint (replay-protected nonce + timestamp)
+
+Operational controls you still need (important):
+
+- Put the API behind Cloudflare (or equivalent) with WAF + bot protections + rate limiting
+- Restrict `GOOGLE_PLACES_API_KEY` by API and (where possible) IP/usage limits
+- Rotate R2 and Google keys periodically
+- Keep `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` only in Railway env vars (never in frontend)
+- Run dependency scanning regularly (`npm audit`, Dependabot/Renovate, Railway image updates)
+- Monitor API + worker logs and queue depth, alert on spikes / repeated failures
+- Use least-privilege database and R2 credentials
+
+Security caveat:
+
+- No application can be guaranteed “secure from all hacker attacks / DDoS / CVEs.” The changes here reduce common risks, but ongoing patching, monitoring, and infrastructure protections are mandatory.
+
+### Optional Signed Export Requests (Production)
+
+If you want to restrict abuse of `POST /api/projects/:projectId/export`, enable:
+
+- `REQUIRE_SIGNED_EXPORTS=true`
+- `EXPORT_SIGNING_SECRET=<long random secret>`
+
+Then send these headers on export requests:
+
+- `x-signature-timestamp`: Unix epoch seconds
+- `x-signature-nonce`: unique random string per request
+- `x-signature`: hex HMAC-SHA256 of this canonical string:
+
+```txt
+v1
+POST
+/api/projects/<PROJECT_ID>/export
+<timestampSec>
+<nonce>
+<projectId>
+<kind>
+```
+
+`kind` is `preview` or `final`.
+
+Requests outside the allowed time window (`EXPORT_SIGNING_MAX_SKEW_SEC`) or with a reused nonce are rejected.

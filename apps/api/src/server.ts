@@ -1,6 +1,8 @@
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
 import multipart from '@fastify/multipart';
+import rateLimit from '@fastify/rate-limit';
 import { ZodError } from 'zod';
 import { getEnv } from './env.js';
 import { AppError, formatZodError } from './lib/errors.js';
@@ -11,7 +13,18 @@ import { renderRoutes } from './routes/renders.js';
 export async function buildServer() {
   const env = getEnv();
   const fastify = Fastify({
+    trustProxy: true,
     logger: {
+      redact: {
+        paths: [
+          'req.headers.authorization',
+          'req.headers.cookie',
+          'req.headers.x-api-key',
+          'req.headers.x-signature',
+          'req.headers.proxy-authorization',
+        ],
+        remove: true,
+      },
       transport:
         process.env.NODE_ENV !== 'production'
           ? {
@@ -21,6 +34,10 @@ export async function buildServer() {
           : undefined,
     },
     bodyLimit: 50 * 1024 * 1024,
+    requestTimeout: 15_000,
+    keepAliveTimeout: 5_000,
+    connectionTimeout: 10_000,
+    maxParamLength: 256,
   });
 
   const allowedOrigins = env.API_CORS_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean);
@@ -31,10 +48,34 @@ export async function buildServer() {
     },
   });
 
+  await fastify.register(helmet, {
+    global: true,
+    contentSecurityPolicy: false, // API-only service
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+  });
+
   await fastify.register(multipart, {
     limits: {
       fileSize: 50 * 1024 * 1024,
       files: 1,
+      fields: 10,
+      parts: 12,
+    },
+  });
+
+  await fastify.register(rateLimit, {
+    global: true,
+    max: 120,
+    timeWindow: '1 minute',
+    errorResponseBuilder: () => ({
+      message: 'Too many requests',
+    }),
+    keyGenerator: (request) => {
+      const forwarded = request.headers['x-forwarded-for'];
+      if (typeof forwarded === 'string' && forwarded.trim()) {
+        return forwarded.split(',')[0]!.trim();
+      }
+      return request.ip;
     },
   });
 

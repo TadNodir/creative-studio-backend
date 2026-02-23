@@ -1,6 +1,7 @@
 import type { ProjectSpec } from '../../../../packages/shared/types/projectSpec.js';
 import { projectSpecSchema } from '../../../../packages/shared/validators/projectSpec.zod.js';
 import { toPublicR2Url } from '../lib/r2.js';
+import { redactUrlSecrets } from '../lib/http.js';
 
 export function coerceProjectSpec(specJson: unknown): ProjectSpec {
   return projectSpecSchema.parse(specJson);
@@ -21,7 +22,13 @@ export function serializeAsset(asset: {
       ? asset.r2Key
       : toPublicR2Url(asset.r2Key);
   return {
-    ...asset,
+    id: asset.id,
+    projectId: asset.projectId,
+    type: asset.type,
+    source: asset.source,
+    mimeType: asset.mimeType,
+    createdAt: asset.createdAt,
+    originalUrl: redactUrlSecrets(asset.originalUrl) ?? null,
     url: inferredUrl,
   };
 }

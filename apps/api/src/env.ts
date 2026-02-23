@@ -12,6 +12,13 @@ const envSchema = z.object({
   REMOTION_SERVE_URL: z.string().optional().or(z.literal('')),
   PLAYWRIGHT_ENABLED: z.string().optional(),
   GOOGLE_PLACES_API_KEY: z.string().optional(),
+  EXPORT_SIGNING_SECRET: z.string().optional(),
+  EXPORT_SIGNING_MAX_SKEW_SEC: z.coerce.number().int().positive().default(300),
+  REQUIRE_SIGNED_EXPORTS: z.coerce.boolean().default(false),
+  IDEMPOTENCY_TTL_SEC: z.coerce.number().int().positive().default(86400),
+  RENDER_QUEUE_MAX_WAITING: z.coerce.number().int().positive().default(200),
+  RENDER_QUEUE_MAX_ACTIVE: z.coerce.number().int().positive().default(10),
+  RENDER_PER_PROJECT_INFLIGHT_MAX: z.coerce.number().int().positive().default(2),
   PORT: z.coerce.number().default(3001),
   API_CORS_ORIGINS: z.string().default('http://localhost:3000,http://localhost:5173')
 });

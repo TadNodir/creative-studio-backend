@@ -8,6 +8,7 @@ import { prisma } from '../lib/prisma.js';
 import { mimeTypeToExt, uploadBufferToR2 } from '../lib/r2.js';
 import { ensureStockPlaceholders } from '../services/placeholders.js';
 import { renderProjectSpecToMp4 } from '../services/remotion-renderer.js';
+import { assertProjectSpecMediaUrlsSafe } from '../services/spec-security.js';
 
 export function createRenderWorker() {
   const worker = new Worker<RenderQueueJob>(
@@ -27,6 +28,7 @@ export function createRenderWorker() {
         if (!project) throw new Error(`Project ${projectId} not found`);
 
         const spec = projectSpecSchema.parse(project.specJson);
+        await assertProjectSpecMediaUrlsSafe(spec);
 
         const rendered = await renderProjectSpecToMp4({ spec, kind });
         try {

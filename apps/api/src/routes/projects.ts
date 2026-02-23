@@ -2,24 +2,27 @@ import { z } from 'zod';
 import type { FastifyPluginAsync } from 'fastify';
 import { projectSpecSchema } from '../../../../packages/shared/validators/projectSpec.zod.js';
 import { AppError } from '../lib/errors.js';
+import { assertUploadMagicMatchesDeclared } from '../lib/file-sniff.js';
+import { getIdempotentResponse, readIdempotencyKey, storeIdempotentResponse } from '../lib/idempotency.js';
 import { prisma } from '../lib/prisma.js';
 import { makeR2Key, mimeTypeToExt, uploadBufferToR2 } from '../lib/r2.js';
+import { verifySignedExportRequestIfEnabled } from '../lib/signing.js';
 import { createRenderJobAndQueue, generateProjectFromBusiness, generateProjectFromUrl, getProjectWithRelations, updateProjectSpec } from '../services/projects.js';
 import { coerceProjectSpec, serializeAsset, serializeRender } from '../services/serializers.js';
 
 const generateUrlBodySchema = z.object({
-  url: z.string().min(1),
+  url: z.string().trim().min(1).max(2048),
 });
 
 const generateBusinessBodySchema = z
   .object({
-    query: z.string().min(1).optional(),
-    placeId: z.string().min(1).optional(),
+    query: z.string().trim().min(1).max(256).optional(),
+    placeId: z.string().trim().min(1).max(256).optional(),
   })
   .or(
     z.object({
       query: z.object({
-        placeId: z.string().min(1),
+        placeId: z.string().trim().min(1).max(256),
       }),
     }),
   );
@@ -33,14 +36,30 @@ const exportBodySchema = z.object({
   kind: z.enum(['preview', 'final']).default('final'),
 });
 
+const uploadMimeAllowlist: Record<'logo' | 'image' | 'music', Set<string>> = {
+  logo: new Set(['image/png', 'image/jpeg', 'image/webp']),
+  image: new Set(['image/png', 'image/jpeg', 'image/webp']),
+  music: new Set(['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav']),
+};
+
+const uploadMaxBytes: Record<'logo' | 'image' | 'music', number> = {
+  logo: 8 * 1024 * 1024,
+  image: 12 * 1024 * 1024,
+  music: 25 * 1024 * 1024,
+};
+
 export const projectRoutes: FastifyPluginAsync = async (fastify) => {
-  fastify.post('/api/projects/generate/url', async (request, reply) => {
+  fastify.post('/api/projects/generate/url', {
+    config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
+  }, async (request, reply) => {
     const body = generateUrlBodySchema.parse(request.body);
     const result = await generateProjectFromUrl(body.url);
     return reply.send(result);
   });
 
-  fastify.post('/api/projects/generate/business', async (request, reply) => {
+  fastify.post('/api/projects/generate/business', {
+    config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
+  }, async (request, reply) => {
     const parsed = generateBusinessBodySchema.parse(request.body);
     const normalized =
       'query' in parsed && typeof parsed.query === 'object'
@@ -63,21 +82,57 @@ export const projectRoutes: FastifyPluginAsync = async (fastify) => {
     });
   });
 
-  fastify.put('/api/projects/:projectId/spec', async (request, reply) => {
+  fastify.put('/api/projects/:projectId/spec', {
+    config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+  }, async (request, reply) => {
     const params = z.object({ projectId: z.string().min(1) }).parse(request.params);
     const body = updateSpecBodySchema.parse(request.body);
     await updateProjectSpec(params.projectId, body.spec, body.enqueuePreview);
     return reply.send({ ok: true });
   });
 
-  fastify.post('/api/projects/:projectId/export', async (request, reply) => {
+  fastify.post('/api/projects/:projectId/export', {
+    config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
+  }, async (request, reply) => {
     const params = z.object({ projectId: z.string().min(1) }).parse(request.params);
     const body = exportBodySchema.parse(request.body ?? {});
+    await verifySignedExportRequestIfEnabled(request, {
+      projectId: params.projectId,
+      kind: body.kind,
+    });
+
+    const idempotencyKey = readIdempotencyKey(request);
+    if (idempotencyKey) {
+      const cached = await getIdempotentResponse<{ renderJobId: string }>({
+        namespace: 'projects',
+        resourceId: params.projectId,
+        action: `export:${body.kind}`,
+        idempotencyKey,
+        payload: body,
+      });
+      if (cached) {
+        return reply.header('x-idempotent-replay', 'true').send(cached);
+      }
+    }
+
     const renderJobId = await createRenderJobAndQueue(params.projectId, body.kind);
-    return reply.send({ renderJobId });
+    const responseBody = { renderJobId };
+    if (idempotencyKey) {
+      await storeIdempotentResponse({
+        namespace: 'projects',
+        resourceId: params.projectId,
+        action: `export:${body.kind}`,
+        idempotencyKey,
+        payload: body,
+        response: responseBody,
+      });
+    }
+    return reply.send(responseBody);
   });
 
-  fastify.post('/api/projects/:projectId/assets/upload', async (request, reply) => {
+  fastify.post('/api/projects/:projectId/assets/upload', {
+    config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
+  }, async (request, reply) => {
     const params = z.object({ projectId: z.string().min(1) }).parse(request.params);
     const project = await prisma.project.findUnique({ where: { id: params.projectId }, select: { id: true } });
     if (!project) throw new AppError(404, 'Project not found');
@@ -106,7 +161,19 @@ export const projectRoutes: FastifyPluginAsync = async (fastify) => {
     if (!uploadType) throw new AppError(400, 'Multipart field "type" must be logo, image, or music');
 
     const buffer = fileBuffer;
-    const mimeType = filePartMeta.mimetype || 'application/octet-stream';
+    const declaredMimeType = (filePartMeta.mimetype || 'application/octet-stream').toLowerCase();
+    const { safeMimeType } = assertUploadMagicMatchesDeclared({
+      uploadType,
+      buffer,
+      declaredMimeType,
+    });
+    const mimeType = safeMimeType;
+    if (!uploadMimeAllowlist[uploadType].has(mimeType)) {
+      throw new AppError(400, `Disallowed file type for ${uploadType}: ${mimeType}`);
+    }
+    if (buffer.byteLength > uploadMaxBytes[uploadType]) {
+      throw new AppError(400, `File too large for ${uploadType} (max ${uploadMaxBytes[uploadType]} bytes)`);
+    }
     const ext = mimeTypeToExt(mimeType);
     const filename = filePartMeta.filename || `upload${ext}`;
     const r2Key = makeR2Key(`projects/${params.projectId}/uploads/${uploadType}`, filename, ext);

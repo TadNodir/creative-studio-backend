@@ -1,4 +1,6 @@
 import { Queue } from 'bullmq';
+import { getEnv } from '../env.js';
+import { AppError } from './errors.js';
 import { redisConnection } from './redis.js';
 
 export const RENDER_QUEUE_NAME = 'render';
@@ -21,3 +23,20 @@ export const renderQueue = new Queue<RenderQueueJob>(RENDER_QUEUE_NAME, {
     },
   },
 });
+
+export async function assertRenderQueueCapacity() {
+  const env = getEnv();
+  const counts = await renderQueue.getJobCounts('waiting', 'active', 'delayed');
+  if ((counts.waiting ?? 0) > env.RENDER_QUEUE_MAX_WAITING) {
+    throw new AppError(429, 'Render queue is busy. Try again later.', {
+      queue: 'render',
+      waiting: counts.waiting ?? 0,
+    });
+  }
+  if ((counts.active ?? 0) > env.RENDER_QUEUE_MAX_ACTIVE) {
+    throw new AppError(429, 'Render workers are saturated. Try again later.', {
+      queue: 'render',
+      active: counts.active ?? 0,
+    });
+  }
+}
