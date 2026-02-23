@@ -1,0 +1,23 @@
+{
+  "name": "@vibe/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./types/projectSpec": "./dist/types/projectSpec.js",
+    "./validators/projectSpec.zod": "./dist/validators/projectSpec.zod.js",
+    ".": "./dist/index.js"
+  },
+  "typesVersions": {
+    "*": {
+      "types/projectSpec": ["dist/types/projectSpec.d.ts"],
+      "validators/projectSpec.zod": ["dist/validators/projectSpec.zod.d.ts"]
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "zod": "^3.25.76"
+  }
+}

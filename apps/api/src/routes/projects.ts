@@ -1,0 +1,128 @@
+import { z } from 'zod';
+import type { FastifyPluginAsync } from 'fastify';
+import { projectSpecSchema } from '../../../../packages/shared/validators/projectSpec.zod.js';
+import { AppError } from '../lib/errors.js';
+import { prisma } from '../lib/prisma.js';
+import { makeR2Key, mimeTypeToExt, uploadBufferToR2 } from '../lib/r2.js';
+import { createRenderJobAndQueue, generateProjectFromBusiness, generateProjectFromUrl, getProjectWithRelations, updateProjectSpec } from '../services/projects.js';
+import { coerceProjectSpec, serializeAsset, serializeRender } from '../services/serializers.js';
+
+const generateUrlBodySchema = z.object({
+  url: z.string().min(1),
+});
+
+const generateBusinessBodySchema = z
+  .object({
+    query: z.string().min(1).optional(),
+    placeId: z.string().min(1).optional(),
+  })
+  .or(
+    z.object({
+      query: z.object({
+        placeId: z.string().min(1),
+      }),
+    }),
+  );
+
+const updateSpecBodySchema = z.object({
+  spec: projectSpecSchema,
+  enqueuePreview: z.boolean().optional(),
+});
+
+const exportBodySchema = z.object({
+  kind: z.enum(['preview', 'final']).default('final'),
+});
+
+export const projectRoutes: FastifyPluginAsync = async (fastify) => {
+  fastify.post('/api/projects/generate/url', async (request, reply) => {
+    const body = generateUrlBodySchema.parse(request.body);
+    const result = await generateProjectFromUrl(body.url);
+    return reply.send(result);
+  });
+
+  fastify.post('/api/projects/generate/business', async (request, reply) => {
+    const parsed = generateBusinessBodySchema.parse(request.body);
+    const normalized =
+      'query' in parsed && typeof parsed.query === 'object'
+        ? { placeId: parsed.query.placeId }
+        : (parsed as { query?: string; placeId?: string });
+
+    const result = await generateProjectFromBusiness(normalized);
+    return reply.send(result);
+  });
+
+  fastify.get('/api/projects/:projectId', async (request, reply) => {
+    const params = z.object({ projectId: z.string().min(1) }).parse(request.params);
+    const project = await getProjectWithRelations(params.projectId);
+
+    return reply.send({
+      projectId: project.id,
+      spec: coerceProjectSpec(project.specJson),
+      assets: project.assets.map(serializeAsset),
+      renders: project.renders.map(serializeRender),
+    });
+  });
+
+  fastify.put('/api/projects/:projectId/spec', async (request, reply) => {
+    const params = z.object({ projectId: z.string().min(1) }).parse(request.params);
+    const body = updateSpecBodySchema.parse(request.body);
+    await updateProjectSpec(params.projectId, body.spec, body.enqueuePreview);
+    return reply.send({ ok: true });
+  });
+
+  fastify.post('/api/projects/:projectId/export', async (request, reply) => {
+    const params = z.object({ projectId: z.string().min(1) }).parse(request.params);
+    const body = exportBodySchema.parse(request.body ?? {});
+    const renderJobId = await createRenderJobAndQueue(params.projectId, body.kind);
+    return reply.send({ renderJobId });
+  });
+
+  fastify.post('/api/projects/:projectId/assets/upload', async (request, reply) => {
+    const params = z.object({ projectId: z.string().min(1) }).parse(request.params);
+    const project = await prisma.project.findUnique({ where: { id: params.projectId }, select: { id: true } });
+    if (!project) throw new AppError(404, 'Project not found');
+
+    const parts = request.parts();
+    let uploadType: 'logo' | 'image' | 'music' | null = null;
+    let filePartMeta: { filename: string; mimetype: string } | null = null;
+    let fileBuffer: Buffer | null = null;
+
+    for await (const part of parts) {
+      if (part.type === 'file') {
+        filePartMeta = {
+          filename: part.filename ?? 'upload.bin',
+          mimetype: part.mimetype ?? 'application/octet-stream',
+        };
+        fileBuffer = await part.toBuffer();
+      } else if (part.fieldname === 'type') {
+        const v = String(part.value);
+        if (v === 'logo' || v === 'image' || v === 'music') {
+          uploadType = v;
+        }
+      }
+    }
+
+    if (!filePartMeta || !fileBuffer) throw new AppError(400, 'Multipart file field is required');
+    if (!uploadType) throw new AppError(400, 'Multipart field "type" must be logo, image, or music');
+
+    const buffer = fileBuffer;
+    const mimeType = filePartMeta.mimetype || 'application/octet-stream';
+    const ext = mimeTypeToExt(mimeType);
+    const filename = filePartMeta.filename || `upload${ext}`;
+    const r2Key = makeR2Key(`projects/${params.projectId}/uploads/${uploadType}`, filename, ext);
+    const url = await uploadBufferToR2(buffer, r2Key, mimeType);
+
+    const asset = await prisma.asset.create({
+      data: {
+        projectId: params.projectId,
+        type: uploadType === 'music' ? 'music' : uploadType,
+        source: 'upload',
+        originalUrl: null,
+        r2Key,
+        mimeType,
+      },
+    });
+
+    return reply.send({ assetId: asset.id, url });
+  });
+};

@@ -1,0 +1,19 @@
+{
+  "name": "vibe-studio-backend-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "api": "npm --workspace @vibe/shared run build && npm --workspace @vibe/api run dev",
+    "worker": "npm --workspace @vibe/shared run build && npm --workspace @vibe/api run worker",
+    "build": "npm --workspace @vibe/shared run build && npm --workspace @vibe/api run build",
+    "start:api": "npm run prisma:generate && npm --workspace @vibe/shared run build && npm --workspace @vibe/api run build && npm --workspace @vibe/api run start",
+    "start:worker": "npm run prisma:generate && npm --workspace @vibe/shared run build && npm --workspace @vibe/api run build && npm --workspace @vibe/api run start:worker",
+    "migrate:deploy": "npm --workspace @vibe/api run prisma:migrate:deploy",
+    "prisma:generate": "npm --workspace @vibe/api run prisma:generate",
+    "prisma:migrate:dev": "npm --workspace @vibe/api run prisma:migrate:dev"
+  }
+}

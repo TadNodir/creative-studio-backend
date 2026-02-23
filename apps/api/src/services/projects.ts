@@ -1,0 +1,260 @@
+import { Prisma } from '@prisma/client';
+import { projectSpecSchema } from '../../../../packages/shared/validators/projectSpec.zod.js';
+import type { ProjectSpec } from '../../../../packages/shared/types/projectSpec.js';
+import { AppError } from '../lib/errors.js';
+import { prisma } from '../lib/prisma.js';
+import { downloadUrlToR2 } from '../lib/r2.js';
+import { getEnv } from '../env.js';
+import { guessMimeTypeFromUrl } from '../lib/http.js';
+import { renderQueue } from '../lib/queue.js';
+import { resolveBusiness } from './business-resolver.js';
+import { getDeterministicPlaceholderImages } from './placeholders.js';
+import { scrapeWebsiteMetadata } from './scraper.js';
+import { buildInitialProjectSpec } from './spec-builder.js';
+
+export async function generateProjectFromUrl(url: string): Promise<{ projectId: string; spec: ProjectSpec }> {
+  let scraped:
+    | Awaited<ReturnType<typeof scrapeWebsiteMetadata>>
+    | undefined;
+  try {
+    scraped = await scrapeWebsiteMetadata(url);
+  } catch {
+    scraped = undefined;
+  }
+
+  const title = scraped?.title || websiteHostname(url);
+  const fallbackImages = await getDeterministicPlaceholderImages(url, 8);
+  const imageSources = scraped?.imageCandidates?.length ? scraped.imageCandidates : fallbackImages;
+
+  const project = await prisma.project.create({
+    data: {
+      sourceType: 'url',
+      sourceValue: url,
+      specJson: {},
+    },
+  });
+
+  const uploadedImages = await downloadAndPersistImages({
+    projectId: project.id,
+    urls: imageSources,
+    source: 'scrape',
+    prefix: `projects/${project.id}/scraped-images`,
+  }).catch(async () => {
+    return await persistRemoteImageUrlsAsAssets(project.id, fallbackImages, 'scrape');
+  });
+
+  const spec = await buildInitialProjectSpec({
+    companyName: title || 'Website',
+    address: '',
+    phone: '',
+    websiteUrl: scraped?.websiteUrl ?? url,
+    logoUrl: uploadedImages[0]?.url ?? scraped?.ogImage ?? '',
+    imageUrls: uploadedImages.map((a) => a.url),
+    sourceHint: url,
+  });
+
+  projectSpecSchema.parse(spec);
+
+  await prisma.project.update({
+    where: { id: project.id },
+    data: {
+      specJson: spec as Prisma.InputJsonValue,
+    },
+  });
+
+  const renderJobId = await createRenderJobAndQueue(project.id, 'preview');
+  await prisma.project.update({
+    where: { id: project.id },
+    data: { lastPreviewRenderId: renderJobId },
+  });
+
+  return { projectId: project.id, spec };
+}
+
+export async function generateProjectFromBusiness(input: { query?: string; placeId?: string }): Promise<{
+  projectId?: string;
+  spec?: ProjectSpec;
+  candidates?: { name: string; address: string; placeId: string }[];
+}> {
+  const result = await resolveBusiness(
+    input.placeId ? { placeId: input.placeId } : { query: input.query ?? '' },
+  );
+
+  if (result.candidates) {
+    return { candidates: result.candidates };
+  }
+
+  if (!result.resolved) {
+    throw new AppError(500, 'Business resolution failed');
+  }
+
+  const sourceValue = input.placeId ?? input.query ?? result.resolved.companyName;
+  const project = await prisma.project.create({
+    data: {
+      sourceType: 'business',
+      sourceValue,
+      specJson: {},
+    },
+  });
+
+  const downloaded = await downloadAndPersistImages({
+    projectId: project.id,
+    urls: result.resolved.photoUrls.slice(0, 12),
+    source: 'places',
+    prefix: `projects/${project.id}/places-photos`,
+  }).catch(async () => {
+    const fallbacks = await getDeterministicPlaceholderImages(sourceValue, 10);
+    return await persistRemoteImageUrlsAsAssets(project.id, fallbacks, 'places');
+  });
+
+  const spec = await buildInitialProjectSpec({
+    companyName: result.resolved.companyName,
+    address: result.resolved.address,
+    phone: result.resolved.phone,
+    websiteUrl: result.resolved.websiteUrl,
+    logoUrl: result.resolved.logoUrl ?? downloaded[0]?.url,
+    imageUrls: downloaded.map((d) => d.url),
+    sourceHint: sourceValue,
+  });
+
+  projectSpecSchema.parse(spec);
+  await prisma.project.update({
+    where: { id: project.id },
+    data: { specJson: spec as Prisma.InputJsonValue },
+  });
+
+  const renderJobId = await createRenderJobAndQueue(project.id, 'preview');
+  await prisma.project.update({
+    where: { id: project.id },
+    data: { lastPreviewRenderId: renderJobId },
+  });
+
+  return { projectId: project.id, spec };
+}
+
+export async function getProjectWithRelations(projectId: string) {
+  const project = await prisma.project.findUnique({
+    where: { id: projectId },
+    include: {
+      assets: { orderBy: { createdAt: 'desc' } },
+      renders: { orderBy: { createdAt: 'desc' } },
+    },
+  });
+  if (!project) {
+    throw new AppError(404, 'Project not found');
+  }
+  return project;
+}
+
+export async function updateProjectSpec(projectId: string, spec: ProjectSpec, enqueuePreview?: boolean) {
+  projectSpecSchema.parse(spec);
+  const project = await prisma.project.findUnique({ where: { id: projectId }, select: { id: true } });
+  if (!project) {
+    throw new AppError(404, 'Project not found');
+  }
+  await prisma.project.update({
+    where: { id: projectId },
+    data: { specJson: spec as Prisma.InputJsonValue },
+  });
+  if (enqueuePreview) {
+    const renderJobId = await createRenderJobAndQueue(projectId, 'preview');
+    await prisma.project.update({ where: { id: projectId }, data: { lastPreviewRenderId: renderJobId } });
+  }
+}
+
+export async function createRenderJobAndQueue(projectId: string, kind: 'preview' | 'final') {
+  const project = await prisma.project.findUnique({ where: { id: projectId }, select: { id: true } });
+  if (!project) throw new AppError(404, 'Project not found');
+
+  const renderJob = await prisma.renderJob.create({
+    data: {
+      projectId,
+      kind,
+      status: 'queued',
+    },
+  });
+
+  await prisma.project.update({
+    where: { id: projectId },
+    data: kind === 'preview' ? { lastPreviewRenderId: renderJob.id } : { lastFinalRenderId: renderJob.id },
+  });
+
+  await renderQueue.add(`render:${kind}:${renderJob.id}`, {
+    projectId,
+    renderJobId: renderJob.id,
+    kind,
+  });
+
+  return renderJob.id;
+}
+
+type DownloadAndPersistImagesInput = {
+  projectId: string;
+  urls: string[];
+  source: 'scrape' | 'places';
+  prefix: string;
+};
+
+async function downloadAndPersistImages(input: DownloadAndPersistImagesInput) {
+  const selected = [...new Set(input.urls)].slice(0, 12);
+  const results: { assetId: string; url: string }[] = [];
+
+  for (const url of selected) {
+    try {
+      const uploaded = await downloadUrlToR2(url, input.prefix);
+      const asset = await prisma.asset.create({
+        data: {
+          projectId: input.projectId,
+          type: 'image',
+          source: input.source,
+          originalUrl: url,
+          r2Key: uploaded.r2Key,
+          mimeType: uploaded.mimeType,
+        },
+      });
+      results.push({ assetId: asset.id, url: uploaded.publicUrl });
+    } catch {
+      // Continue with best effort downloads; placeholder fallback handled by caller if needed.
+    }
+  }
+
+  if (results.length === 0) {
+    throw new Error('No images downloaded');
+  }
+
+  return results;
+}
+
+async function persistRemoteImageUrlsAsAssets(
+  projectId: string,
+  urls: string[],
+  source: 'scrape' | 'places',
+) {
+  const created: { assetId: string; url: string }[] = [];
+  const publicBase = getEnv().R2_PUBLIC_BASE_URL.replace(/\/$/, '');
+  for (const url of urls.slice(0, 12)) {
+    const key = url.startsWith(`${publicBase}/`)
+      ? url.slice(publicBase.length + 1)
+      : url;
+    const asset = await prisma.asset.create({
+      data: {
+        projectId,
+        type: 'image',
+        source,
+        originalUrl: url,
+        r2Key: key,
+        mimeType: guessMimeTypeFromUrl(url),
+      },
+    });
+    created.push({ assetId: asset.id, url });
+  }
+  return created;
+}
+
+function websiteHostname(url: string) {
+  try {
+    return new URL(url.startsWith('http') ? url : `https://${url}`).hostname;
+  } catch {
+    return url;
+  }
+}

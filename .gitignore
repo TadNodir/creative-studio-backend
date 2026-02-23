@@ -1,0 +1,10 @@
+node_modules/
+.env
+.env.local
+dist/
+coverage/
+.turbo/
+.DS_Store
+apps/api/tmp/
+apps/api/.cache/
+apps/api/prisma/dev.db

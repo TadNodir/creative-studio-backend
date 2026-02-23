@@ -1,0 +1,224 @@
+import React from 'react';
+import {
+  AbsoluteFill,
+  Audio,
+  Img,
+  Sequence,
+  interpolate,
+  spring,
+  useCurrentFrame,
+  useVideoConfig,
+} from 'remotion';
+import type { ProjectSpec, Scene } from '../../../packages/shared/types/projectSpec.js';
+
+export const VibeStudioComposition: React.FC<{ spec: ProjectSpec }> = ({ spec }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const totalFrames = Math.round(spec.format.durationSec * fps);
+  const endStartFrame = Math.max(0, totalFrames - 5 * fps);
+
+  return (
+    <AbsoluteFill style={{ backgroundColor: '#000', color: '#fff', fontFamily: 'Arial, sans-serif' }}>
+      {spec.scenes.map((scene) => (
+        <SceneLayer key={scene.id} scene={scene} spec={spec} />
+      ))}
+
+      {spec.tracks.bottomBanner.enabled && frame < endStartFrame ? (
+        <BottomBanner spec={spec} />
+      ) : null}
+
+      {spec.tracks.endScreen.enabled ? (
+        <Sequence from={endStartFrame}>
+          <EndScreen spec={spec} />
+        </Sequence>
+      ) : null}
+
+      {spec.tracks.qrCode.enabled ? (
+        <QrPlaceholder targetUrl={spec.tracks.qrCode.targetUrl} />
+      ) : null}
+
+      {spec.tracks.music.enabled && spec.tracks.music.assetUrl ? (
+        <Audio src={spec.tracks.music.assetUrl} volume={Math.max(0, Math.min(1, spec.tracks.music.volume / 100))} />
+      ) : null}
+
+      {spec.tracks.voice.enabled && spec.tracks.voice.ttsAssetUrl ? <Audio src={spec.tracks.voice.ttsAssetUrl} volume={1} /> : null}
+    </AbsoluteFill>
+  );
+};
+
+const SceneLayer: React.FC<{ scene: Scene; spec: ProjectSpec }> = ({ scene }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const from = Math.round(scene.startSec * fps);
+  const duration = Math.max(1, Math.round((scene.endSec - scene.startSec) * fps));
+  const localFrame = frame - from;
+
+  if (localFrame < 0 || localFrame >= duration) return null;
+
+  const progress = interpolate(localFrame, [0, duration - 1], [0, 1], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const zoom = 1 + progress * 0.08;
+  const driftX = interpolate(progress, [0, 1], [-2, 2]);
+  const driftY = interpolate(progress, [0, 1], [2, -2]);
+  const opacityIn = spring({ fps, frame: localFrame, durationInFrames: 18 });
+  const opacityOut = spring({ fps, frame: duration - localFrame - 1, durationInFrames: 18 });
+  const opacity = Math.min(opacityIn, opacityOut);
+
+  return (
+    <AbsoluteFill
+      style={{
+        opacity,
+        transform: `scale(${zoom}) translate(${driftX}%, ${driftY}%)`,
+      }}
+    >
+      {scene.imageUrl ? (
+        <Img src={scene.imageUrl} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+      ) : (
+        <AbsoluteFill
+          style={{
+            background:
+              'linear-gradient(135deg, rgba(37,99,235,1) 0%, rgba(2,132,199,1) 55%, rgba(15,23,42,1) 100%)',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <div style={{ fontSize: 64, fontWeight: 700 }}>{scene.label}</div>
+        </AbsoluteFill>
+      )}
+      <AbsoluteFill
+        style={{
+          background: 'linear-gradient(180deg, rgba(0,0,0,0.15), rgba(0,0,0,0.35))',
+        }}
+      />
+    </AbsoluteFill>
+  );
+};
+
+const BottomBanner: React.FC<{ spec: ProjectSpec }> = ({ spec }) => {
+  const t = spec.tracks.bottomBanner;
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        left: 40,
+        right: 40,
+        bottom: 32,
+        height: 138,
+        borderRadius: 22,
+        background: 'rgba(8, 15, 30, 0.82)',
+        border: `2px solid ${t.accentColor}`,
+        display: 'flex',
+        alignItems: 'center',
+        padding: '20px 26px',
+        gap: 20,
+        backdropFilter: 'blur(4px)',
+      }}
+    >
+      <LogoBadge logoUrl={t.logoUrl} accentColor={t.accentColor} />
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div style={{ fontSize: 36, fontWeight: 700 }}>{t.companyName || 'Business'}</div>
+        <div style={{ fontSize: 20, opacity: 0.92 }}>{[t.address, t.phone].filter(Boolean).join(' • ')}</div>
+        <div style={{ fontSize: 20, color: t.accentColor }}>{t.websiteUrl}</div>
+      </div>
+    </div>
+  );
+};
+
+const EndScreen: React.FC<{ spec: ProjectSpec }> = ({ spec }) => {
+  const t = spec.tracks.endScreen;
+  return (
+    <AbsoluteFill
+      style={{
+        background: 'rgba(3, 7, 18, 0.82)',
+        justifyContent: 'center',
+        alignItems: 'center',
+        padding: 80,
+      }}
+    >
+      <div
+        style={{
+          width: '100%',
+          maxWidth: 1200,
+          background: 'rgba(15, 23, 42, 0.85)',
+          borderRadius: 28,
+          border: `2px solid ${t.accentColor}`,
+          padding: 48,
+          display: 'flex',
+          gap: 32,
+          alignItems: 'center',
+        }}
+      >
+        <LogoBadge logoUrl={t.logoUrl} accentColor={t.accentColor} size={180} />
+        <div style={{ flex: 1 }}>
+          <div style={{ fontSize: 56, fontWeight: 800, marginBottom: 12 }}>{t.companyName || 'Business'}</div>
+          <div style={{ fontSize: 28, opacity: 0.95, marginBottom: 8 }}>{t.address}</div>
+          <div style={{ fontSize: 28, opacity: 0.95, marginBottom: 8 }}>{t.phone}</div>
+          <div style={{ fontSize: 30, color: t.accentColor, fontWeight: 700 }}>{t.websiteUrl}</div>
+        </div>
+      </div>
+    </AbsoluteFill>
+  );
+};
+
+const QrPlaceholder: React.FC<{ targetUrl: string }> = ({ targetUrl }) => (
+  <div
+    style={{
+      position: 'absolute',
+      top: 28,
+      right: 28,
+      width: 160,
+      height: 198,
+      background: 'rgba(255,255,255,0.92)',
+      borderRadius: 14,
+      padding: 10,
+      color: '#0f172a',
+      display: 'flex',
+      flexDirection: 'column',
+      gap: 8,
+      boxShadow: '0 10px 30px rgba(0,0,0,0.35)',
+    }}
+  >
+    <div
+      style={{
+        width: 140,
+        height: 140,
+        background:
+          'repeating-linear-gradient(0deg, #111 0 6px, #fff 6px 12px), repeating-linear-gradient(90deg, #111 0 6px, #fff 6px 12px)',
+        backgroundBlendMode: 'multiply',
+        borderRadius: 8,
+      }}
+    />
+    <div style={{ fontSize: 11, lineHeight: 1.3, wordBreak: 'break-all' }}>{targetUrl}</div>
+  </div>
+);
+
+const LogoBadge: React.FC<{ logoUrl?: string; accentColor: string; size?: number }> = ({ logoUrl, accentColor, size = 96 }) => {
+  const commonStyle: React.CSSProperties = {
+    width: size,
+    height: size,
+    borderRadius: 16,
+    flexShrink: 0,
+    border: `2px solid ${accentColor}`,
+    background: 'rgba(255,255,255,0.06)',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  };
+
+  if (logoUrl) {
+    return (
+      <div style={commonStyle}>
+        <Img src={logoUrl} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+      </div>
+    );
+  }
+
+  return (
+    <div style={commonStyle}>
+      <div style={{ fontSize: Math.round(size * 0.24), fontWeight: 800, color: accentColor }}>LOGO</div>
+    </div>
+  );
+};

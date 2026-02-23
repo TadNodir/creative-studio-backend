@@ -1,0 +1,85 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum SourceType {
+  url
+  business
+}
+
+enum AssetType {
+  image
+  logo
+  music
+  voice
+  video
+}
+
+enum AssetSource {
+  upload
+  scrape
+  places
+  tts
+  render
+}
+
+enum RenderKind {
+  preview
+  final
+}
+
+enum RenderStatus {
+  queued
+  running
+  done
+  failed
+}
+
+model Project {
+  id                String      @id @default(cuid())
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+  sourceType        SourceType
+  sourceValue       String
+  specJson          Json
+  lastPreviewRenderId String?
+  lastFinalRenderId String?
+  assets            Asset[]
+  renders           RenderJob[]
+}
+
+model Asset {
+  id         String      @id @default(cuid())
+  projectId   String
+  project     Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  type       AssetType
+  source     AssetSource
+  originalUrl String?
+  r2Key      String
+  mimeType   String
+  createdAt  DateTime    @default(now())
+  renderOutputFor RenderJob[] @relation("RenderJobOutputAsset")
+
+  @@index([projectId])
+}
+
+model RenderJob {
+  id           String       @id @default(cuid())
+  projectId    String
+  project      Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  kind         RenderKind
+  status       RenderStatus @default(queued)
+  outputAssetId String?
+  outputAsset  Asset?       @relation("RenderJobOutputAsset", fields: [outputAssetId], references: [id], onDelete: SetNull)
+  error        String?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  @@index([projectId])
+  @@index([status])
+}
