@@ -1,4 +1,3 @@
-import { Prisma } from '@prisma/client';
 import { projectSpecSchema } from '../../../../packages/shared/validators/projectSpec.zod.js';
 import type { ProjectSpec } from '../../../../packages/shared/types/projectSpec.js';
 import { AppError } from '../lib/errors.js';
@@ -60,7 +59,7 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
   await prisma.project.update({
     where: { id: project.id },
     data: {
-      specJson: spec as Prisma.InputJsonValue,
+      specJson: spec as any,
     },
   });
 
@@ -123,7 +122,7 @@ export async function generateProjectFromBusiness(input: { query?: string; place
   await assertProjectSpecMediaUrlsSafe(spec);
   await prisma.project.update({
     where: { id: project.id },
-    data: { specJson: spec as Prisma.InputJsonValue },
+    data: { specJson: spec as any },
   });
 
   const renderJobId = await createRenderJobAndQueue(project.id, 'preview');
@@ -158,7 +157,7 @@ export async function updateProjectSpec(projectId: string, spec: ProjectSpec, en
   }
   await prisma.project.update({
     where: { id: projectId },
-    data: { specJson: spec as Prisma.InputJsonValue },
+    data: { specJson: spec as any },
   });
   if (enqueuePreview) {
     const renderJobId = await createRenderJobAndQueue(projectId, 'preview');

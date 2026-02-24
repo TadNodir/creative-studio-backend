@@ -35,7 +35,8 @@ export async function resolveBusiness(
     return { resolved: await googlePlaceDetails(apiKey, input.placeId) };
   }
 
-  const candidates = await googleFindCandidates(apiKey, input.query);
+  const query = input.query ?? '';
+  const candidates = await googleFindCandidates(apiKey, query);
   if (candidates.length === 1) {
     return { resolved: await googlePlaceDetails(apiKey, candidates[0].placeId) };
   }
@@ -46,7 +47,7 @@ async function mockResolveBusiness(
   input: ResolveBusinessInput,
 ): Promise<{ candidates?: BusinessCandidate[]; resolved?: ResolvedBusiness }> {
   if (!input.placeId) {
-    const q = input.query.trim();
+    const q = (input.query ?? '').trim();
     const digest = createHash('sha1').update(q.toLowerCase()).digest('hex').slice(0, 6);
     return {
       candidates: [

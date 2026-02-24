@@ -98,9 +98,11 @@ export async function buildServer() {
     return reply.code(500).send({ message: 'Internal server error' });
   });
 
-  // Seed deterministic placeholders so fallback responses always point to valid R2 URLs.
-  await ensureStockPlaceholders().catch((err) => {
-    fastify.log.warn({ err }, 'Failed to seed placeholder assets on startup');
+  // Do not block API startup/health checks on R2 seeding.
+  setImmediate(() => {
+    void ensureStockPlaceholders().catch((err) => {
+      fastify.log.warn({ err }, 'Failed to seed placeholder assets on startup');
+    });
   });
 
   return fastify;
