@@ -1,7 +1,7 @@
 import React from 'react';
 import { Composition } from 'remotion';
-import type { ProjectSpec } from '../../../packages/shared/types/projectSpec.js';
-import { VibeStudioComposition } from './video-composition.js';
+import type { ProjectSpec } from '../../../packages/shared/types/projectSpec';
+import { VibeStudioComposition } from './video-composition';
 
 const defaultSpec: ProjectSpec = {
   format: { width: 1920, height: 1080, fps: 30, durationSec: 30 },

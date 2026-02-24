@@ -6,5 +6,6 @@
     "jsx": "react-jsx",
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "remotion/**/*.ts", "remotion/**/*.tsx", "../../packages/shared/**/*.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "../../packages/shared/**/*.ts"],
+  "exclude": ["remotion/**/*"]
 }
