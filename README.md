@@ -118,6 +118,32 @@ Recommended Railway service settings:
 - Keep API and worker in separate services (same repo, different start commands)
 - Use the same region for API, worker, Postgres, and Redis when possible
 
+### Worker Docker Deploy (Recommended for Remotion on Railway)
+
+Remotion's headless Chrome often needs additional Linux libraries that are not present in Railway's default Node runtime image. If worker renders fail with errors like `libnspr4.so: cannot open shared object file`, deploy the worker with the provided Dockerfile.
+
+Files:
+
+- `Dockerfile.worker`
+- `.dockerignore`
+
+Railway worker service settings (Docker deploy):
+
+1. Keep `Root Directory` at the monorepo root (`creative-studio-backend` or `/` if repo root is this folder).
+2. Switch the worker service to Dockerfile-based deploy.
+3. Set Dockerfile path to:
+
+```txt
+Dockerfile.worker
+```
+
+4. No separate build/start command is needed (the Dockerfile runs the worker).
+
+Notes:
+
+- API service can continue using Railpack/NPM deploy.
+- Worker Docker image still uses the same env vars (`DATABASE_URL`, `REDIS_URL`, R2 vars).
+
 ## Cloudflare R2 Setup
 
 1. Create an R2 bucket (e.g. `vibe-studio`).
