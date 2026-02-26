@@ -9,13 +9,19 @@ let cachedServeUrlPromise: Promise<string> | null = null;
 async function getServeUrl(): Promise<string> {
   const env = getEnv();
   if (env.REMOTION_SERVE_URL && env.REMOTION_SERVE_URL.trim()) {
+    // eslint-disable-next-line no-console
+    console.log('[remotion] using REMOTION_SERVE_URL');
     return env.REMOTION_SERVE_URL;
   }
   if (!cachedServeUrlPromise) {
     cachedServeUrlPromise = (async () => {
       const bundler = (await import('@remotion/bundler')) as any;
       const entryPoint = resolve(process.cwd(), 'remotion', 'index.tsx');
+      // eslint-disable-next-line no-console
+      console.log('[remotion] bundling entry', entryPoint);
       const serveUrl = await bundler.bundle({ entryPoint, onProgress: () => undefined });
+      // eslint-disable-next-line no-console
+      console.log('[remotion] bundle complete');
       return serveUrl as string;
     })();
   }
@@ -29,6 +35,8 @@ export async function renderProjectSpecToMp4(args: {
   const renderer = (await import('@remotion/renderer')) as any;
   const tempDir = await mkdtemp(join(tmpdir(), 'vibe-render-'));
   const outputPath = join(tempDir, `${args.kind}.mp4`);
+  // eslint-disable-next-line no-console
+  console.log('[remotion] preparing render', { kind: args.kind, outputPath });
   const serveUrl = await getServeUrl();
 
   const renderSpec: ProjectSpec =
@@ -40,9 +48,13 @@ export async function renderProjectSpecToMp4(args: {
       : args.spec;
 
   const inputProps = { spec: renderSpec };
+  // eslint-disable-next-line no-console
+  console.log('[remotion] getCompositions:start');
   const compositions = await renderer.getCompositions(serveUrl, {
     inputProps,
   });
+  // eslint-disable-next-line no-console
+  console.log('[remotion] getCompositions:done', { count: compositions.length });
   const composition =
     (typeof renderer.selectComposition === 'function'
       ? renderer.selectComposition({
@@ -56,6 +68,8 @@ export async function renderProjectSpecToMp4(args: {
     throw new Error('Remotion composition "VibeStudioComposition" not found');
   }
 
+  // eslint-disable-next-line no-console
+  console.log('[remotion] renderMedia:start', { compositionId: composition.id, kind: args.kind });
   await renderer.renderMedia({
     composition,
     serveUrl,
@@ -75,6 +89,8 @@ export async function renderProjectSpecToMp4(args: {
           crf: 18,
         }),
   });
+  // eslint-disable-next-line no-console
+  console.log('[remotion] renderMedia:done', { outputPath });
 
   return {
     outputPath,

@@ -19,6 +19,7 @@ const envSchema = z.object({
   RENDER_QUEUE_MAX_WAITING: z.coerce.number().int().positive().default(200),
   RENDER_QUEUE_MAX_ACTIVE: z.coerce.number().int().positive().default(10),
   RENDER_PER_PROJECT_INFLIGHT_MAX: z.coerce.number().int().positive().default(2),
+  RENDER_JOB_TIMEOUT_SEC: z.coerce.number().int().positive().default(600),
   PORT: z.coerce.number().default(3001),
   API_CORS_ORIGINS: z.string().default('http://localhost:3000,http://localhost:5173')
 });
