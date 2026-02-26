@@ -55,15 +55,7 @@ export async function renderProjectSpecToMp4(args: {
   });
   // eslint-disable-next-line no-console
   console.log('[remotion] getCompositions:done', { count: compositions.length });
-  const selectedComposition =
-    typeof renderer.selectComposition === 'function'
-      ? await renderer.selectComposition({
-          id: 'VibeStudioComposition',
-          compositions,
-          inputProps,
-        })
-      : compositions.find((c: any) => c.id === 'VibeStudioComposition');
-  const composition = selectedComposition ?? compositions[0];
+  const composition = compositions.find((c: any) => c.id === 'VibeStudioComposition') ?? compositions[0];
 
   if (!composition) {
     throw new Error('Remotion composition "VibeStudioComposition" not found');
