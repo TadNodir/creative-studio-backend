@@ -431,7 +431,7 @@ async function hydrateInitialVoiceover(
           services: context?.services,
           durationSec: nextSpec.format.durationSec,
         }),
-        6_000,
+        25_000,
         'OpenAI script generation timed out for initial project generation',
       );
       if (scriptText) {
@@ -439,6 +439,7 @@ async function hydrateInitialVoiceover(
       }
     } catch (error) {
       console.error('[voice] OpenAI script generation failed on initial project', error);
+      nextSpec.tracks.voice.scriptText = buildSafeVoiceFallback(nextSpec.tracks.bottomBanner.companyName);
     }
   }
 
@@ -496,4 +497,9 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, message: string):
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+function buildSafeVoiceFallback(companyName: string | undefined): string {
+  const name = (companyName || 'our business').trim();
+  return `Discover ${name}, where quality service and a premium customer experience come first. Our team helps you choose the right solution quickly and confidently. Choose ${name} for trusted expertise and real value, and experience the difference today.`;
 }

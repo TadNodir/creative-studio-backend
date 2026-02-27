@@ -312,7 +312,7 @@ async function requestOpenAiScriptViaChatCompletions(
         },
         { role: 'user', content: userPrompt },
       ],
-      max_tokens: 260,
+      max_completion_tokens: 260,
     }),
   });
 

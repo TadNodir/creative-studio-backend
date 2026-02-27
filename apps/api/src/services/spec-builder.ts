@@ -84,9 +84,7 @@ function normalizeWebsiteUrl(raw: string): string {
 
 function buildDefaultVoiceScript(companyName: string, address?: string, websiteUrl?: string): string {
   const name = companyName || 'our business';
-  const parts = [`Discover ${name}.`];
-  if (address) parts.push(`Visit us at ${address}.`);
-  if (websiteUrl) parts.push(`Learn more at ${normalizeWebsiteUrl(websiteUrl)}.`);
-  parts.push('We are ready to help you today.');
-  return parts.join(' ');
+  void address;
+  void websiteUrl;
+  return `Discover ${name}, where quality, service, and customer experience come first. Our team is ready to help you find the right solution with confidence and care.`;
 }
