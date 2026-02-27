@@ -212,6 +212,24 @@ async function requestOpenAiScript(
   model: string,
   prompt: string,
 ): Promise<string> {
+  const responsesText = await requestOpenAiScriptViaResponses(apiKey, model, prompt);
+  if (responsesText.trim()) {
+    return responsesText;
+  }
+
+  const chatText = await requestOpenAiScriptViaChatCompletions(apiKey, model, prompt);
+  if (chatText.trim()) {
+    return chatText;
+  }
+
+  return '';
+}
+
+async function requestOpenAiScriptViaResponses(
+  apiKey: string,
+  model: string,
+  prompt: string,
+): Promise<string> {
   const response = await fetchWithRetry('https://api.openai.com/v1/responses', {
     method: 'POST',
     timeoutMs: 20_000,
@@ -236,10 +254,57 @@ async function requestOpenAiScript(
 
   if (!response.ok) {
     const detail = await safeReadText(response);
-    console.error(`[voice] OpenAI request failed (${response.status})`, detail);
+    console.error(`[voice] OpenAI responses API failed (${response.status})`, detail);
     return '';
   }
 
   const json = (await response.json()) as any;
-  return extractOpenAiOutputText(json);
+  const text = extractOpenAiOutputText(json);
+  if (!text.trim()) {
+    console.error('[voice] OpenAI responses API returned empty output');
+  }
+  return text;
+}
+
+async function requestOpenAiScriptViaChatCompletions(
+  apiKey: string,
+  model: string,
+  prompt: string,
+): Promise<string> {
+  const response = await fetchWithRetry('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    timeoutMs: 20_000,
+    retries: 1,
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'You write short direct voiceover scripts for local business promo videos that maximize leads.',
+        },
+        { role: 'user', content: prompt },
+      ],
+      max_tokens: 260,
+    }),
+  });
+
+  if (!response.ok) {
+    const detail = await safeReadText(response);
+    console.error(`[voice] OpenAI chat completions API failed (${response.status})`, detail);
+    return '';
+  }
+
+  const json = (await response.json()) as any;
+  const content = json?.choices?.[0]?.message?.content;
+  if (typeof content === 'string' && content.trim()) {
+    return content.trim();
+  }
+
+  console.error('[voice] OpenAI chat completions API returned empty output');
+  return '';
 }
