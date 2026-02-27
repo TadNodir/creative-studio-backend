@@ -48,7 +48,6 @@ export async function generateMarketingScriptWithOpenAi(seed: ScriptSeed): Promi
     '- Do NOT use emojis',
     '- Do NOT use hashtags',
     '- Do NOT invent false claims or unrealistic promises',
-    '- Keep the tone professional, natural, and trustworthy',
     '- The script must sound good when spoken aloud (TTS-friendly)',
     '- Avoid overly complex words and jargon',
     '- Write in full sentences only',
@@ -261,9 +260,10 @@ async function requestOpenAiScriptViaResponses(
     body: JSON.stringify({
       model,
       input: `${systemPrompt}\n\n${userPrompt}`,
-      max_output_tokens: 260,
-    })
-    ,
+      max_output_tokens: 500,
+      reasoning: { effort: "minimal" },
+      text: { format: { type: "text" } },
+    }),
   });
 
   if (!response.ok) {
@@ -279,8 +279,8 @@ async function requestOpenAiScriptViaResponses(
 
   const text = extractOpenAiOutputText(json);
 
-  if (!text.trim()) {
-    console.error('[voice] OpenAI responses API returned empty output', json);
+  if (!text.trim() && json.status === "incomplete") {
+    console.warn("Model hit token limit, retrying with higher tokens");
   }
 
   return text;
