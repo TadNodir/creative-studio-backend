@@ -78,14 +78,20 @@ export async function generateMarketingScriptWithOpenAi(seed: ScriptSeed): Promi
     `Target duration: ${durationSec} seconds.`,
   ].join('\n');
 
-  const retryUserPrompt = `${userPrompt}\n\nRetry constraints: Return one plain-text paragraph between 60 and 85 words. No URLs, no phone numbers, no address.`;
-  const prompts = [userPrompt, retryUserPrompt];
-  for (let attempt = 0; attempt < prompts.length; attempt += 1) {
-    const rawText = await requestOpenAiScript(apiKey, env.OPENAI_MODEL, systemPrompt, prompts[attempt]);
-    if (!rawText) continue;
-    const constrained = enforceVoiceoverConstraints(normalizeScriptText(rawText), seed);
-    if (constrained) {
-      return constrained;
+  const prompts = [userPrompt];
+  const fallbackModels = (env.OPENAI_MODEL_FALLBACKS || '')
+    .split(',')
+    .map((m) => m.trim())
+    .filter(Boolean);
+  const candidateModels = Array.from(new Set([env.OPENAI_MODEL, ...fallbackModels].filter(Boolean)));
+  for (const model of candidateModels) {
+    for (let attempt = 0; attempt < prompts.length; attempt += 1) {
+      const rawText = await requestOpenAiScript(apiKey, model, systemPrompt, prompts[attempt]);
+      if (!rawText) continue;
+      const constrained = enforceVoiceoverConstraints(normalizeScriptText(rawText), seed);
+      if (constrained) {
+        return constrained;
+      }
     }
   }
 
@@ -110,8 +116,8 @@ export async function synthesizeVoiceWithElevenLabs(input: {
   const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`;
   const response = await fetchWithRetry(url, {
     method: 'POST',
-    timeoutMs: 30_000,
-    retries: 1,
+    timeoutMs: 12_000,
+    retries: 0,
     headers: {
       'xi-api-key': apiKey,
       'Content-Type': 'application/json',
@@ -256,8 +262,8 @@ async function requestOpenAiScriptViaResponses(
 ): Promise<string> {
   const response = await fetchWithRetry('https://api.openai.com/v1/responses', {
     method: 'POST',
-    timeoutMs: 20_000,
-    retries: 1,
+    timeoutMs: 6_000,
+    retries: 0,
     headers: {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
@@ -297,8 +303,8 @@ async function requestOpenAiScriptViaChatCompletions(
 ): Promise<string> {
   const response = await fetchWithRetry('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
-    timeoutMs: 20_000,
-    retries: 1,
+    timeoutMs: 6_000,
+    retries: 0,
     headers: {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',

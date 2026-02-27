@@ -14,6 +14,7 @@ const envSchema = z.object({
   GOOGLE_PLACES_API_KEY: z.string().optional(),
   OPENAI_API_KEY: z.string().optional(),
   OPENAI_MODEL: z.string().default('gpt-5-nano'),
+  OPENAI_MODEL_FALLBACKS: z.string().optional(),
   ELEVENLABS_API_KEY: z.string().optional(),
   ELEVENLABS_VOICE_ID: z.string().optional(),
   ELEVENLABS_VOICE_ID_FEMALE_WARM: z.string().optional(),
