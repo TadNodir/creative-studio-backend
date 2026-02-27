@@ -239,31 +239,28 @@ export async function regenerateProjectVoiceover(
     if (!hasOpenAiConfig()) {
       throw new AppError(400, 'OPENAI_API_KEY is not configured');
     }
-    let businessType: string | undefined;
-    let businessDescription: string | undefined;
-    let services: string[] | undefined;
-    if (project.sourceType === 'business') {
-      try {
-        const resolved = await resolveBusiness({ placeId: project.sourceValue });
-        if (resolved.resolved) {
-          businessType = resolved.resolved.businessType;
-          businessDescription = resolved.resolved.businessDescription;
-          services = resolved.resolved.services;
-        }
-      } catch {
-        // Keep generation robust even if details refresh fails.
-      }
+    const businessType = inferBusinessTypeFromSpec(spec);
+    const businessDescription = inferBusinessDescriptionFromSpec(spec);
+    const services = inferServicesFromSpec(spec);
+    try {
+      scriptText = await withTimeout(
+        generateMarketingScriptWithOpenAi({
+          companyName: spec.tracks.bottomBanner.companyName || spec.tracks.endScreen.companyName,
+          address: spec.tracks.bottomBanner.address || spec.tracks.endScreen.address,
+          phone: spec.tracks.bottomBanner.phone || spec.tracks.endScreen.phone,
+          websiteUrl: spec.tracks.bottomBanner.websiteUrl || spec.tracks.endScreen.websiteUrl,
+          businessType,
+          businessDescription,
+          services,
+          durationSec: spec.format.durationSec,
+        }),
+        5_000,
+        'AI script generation timed out',
+      );
+    } catch (error) {
+      console.error('[voice] script generation failed, using fallback', error);
+      scriptText = buildSafeVoiceFallback(spec.tracks.bottomBanner.companyName || spec.tracks.endScreen.companyName);
     }
-    scriptText = await generateMarketingScriptWithOpenAi({
-      companyName: spec.tracks.bottomBanner.companyName || spec.tracks.endScreen.companyName,
-      address: spec.tracks.bottomBanner.address || spec.tracks.endScreen.address,
-      phone: spec.tracks.bottomBanner.phone || spec.tracks.endScreen.phone,
-      websiteUrl: spec.tracks.bottomBanner.websiteUrl || spec.tracks.endScreen.websiteUrl,
-      businessType,
-      businessDescription,
-      services,
-      durationSec: spec.format.durationSec,
-    });
   }
 
   if (!scriptText) {
@@ -274,22 +271,33 @@ export async function regenerateProjectVoiceover(
     throw new AppError(400, 'ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID are required');
   }
 
-  const tts = await synthesizeVoiceWithElevenLabs({
-    text: scriptText,
-    voiceIdHint: spec.tracks.voice.voiceId,
-  });
-  const r2Key = `projects/${projectId}/tts/voice-${Date.now()}-${randomUUID()}.mp3`;
-  const publicUrl = await uploadBufferToR2(tts.buffer, r2Key, tts.mimeType || 'audio/mpeg');
-  const asset = await prisma.asset.create({
-    data: {
-      projectId,
-      type: 'voice',
-      source: 'tts',
-      originalUrl: null,
-      r2Key,
-      mimeType: tts.mimeType || 'audio/mpeg',
-    },
-  });
+  let createdAssetId = '';
+  let publicUrl = spec.tracks.voice.ttsAssetUrl;
+  try {
+    const tts = await withTimeout(
+      synthesizeVoiceWithElevenLabs({
+        text: scriptText,
+        voiceIdHint: spec.tracks.voice.voiceId,
+      }),
+      7_000,
+      'Voice synthesis timed out',
+    );
+    const r2Key = `projects/${projectId}/tts/voice-${Date.now()}-${randomUUID()}.mp3`;
+    publicUrl = await uploadBufferToR2(tts.buffer, r2Key, tts.mimeType || 'audio/mpeg');
+    const asset = await prisma.asset.create({
+      data: {
+        projectId,
+        type: 'voice',
+        source: 'tts',
+        originalUrl: null,
+        r2Key,
+        mimeType: tts.mimeType || 'audio/mpeg',
+      },
+    });
+    createdAssetId = asset.id;
+  } catch (error) {
+    console.error('[voice] tts generation failed, keeping script update only', error);
+  }
 
   spec.tracks.voice.enabled = true;
   spec.tracks.voice.scriptText = scriptText;
@@ -304,7 +312,7 @@ export async function regenerateProjectVoiceover(
 
   return {
     ok: true as const,
-    assetId: asset.id,
+    assetId: createdAssetId,
     voiceId: spec.tracks.voice.voiceId,
     scriptText: spec.tracks.voice.scriptText,
     ttsAssetUrl: spec.tracks.voice.ttsAssetUrl,
@@ -401,4 +409,48 @@ function websiteHostname(url: string) {
   } catch {
     return url;
   }
+}
+
+function inferBusinessTypeFromSpec(spec: ProjectSpec): string {
+  const name = (spec.tracks.bottomBanner.companyName || spec.tracks.endScreen.companyName || '').toLowerCase();
+  if (name.includes('auto') || name.includes('motors') || name.includes('tesla')) return 'Automotive';
+  if (name.includes('dental') || name.includes('clinic') || name.includes('medical')) return 'Healthcare';
+  if (name.includes('hotel') || name.includes('resort')) return 'Hospitality';
+  if (name.includes('salon') || name.includes('spa')) return 'Beauty and Wellness';
+  if (name.includes('restaurant') || name.includes('cafe') || name.includes('pizza')) return 'Food and Beverage';
+  return 'Local Business';
+}
+
+function inferBusinessDescriptionFromSpec(spec: ProjectSpec): string {
+  const name = spec.tracks.bottomBanner.companyName || spec.tracks.endScreen.companyName || 'This business';
+  return `${name} focuses on delivering quality products and services with a strong customer experience.`;
+}
+
+function inferServicesFromSpec(spec: ProjectSpec): string[] {
+  const type = inferBusinessTypeFromSpec(spec);
+  if (type === 'Automotive') return ['Vehicle sales', 'Consultations', 'Customer support'];
+  if (type === 'Healthcare') return ['Consultations', 'Care services', 'Personalized support'];
+  if (type === 'Hospitality') return ['Guest services', 'Comfortable stays', 'Premium amenities'];
+  if (type === 'Beauty and Wellness') return ['Personal care services', 'Consultations', 'Tailored treatments'];
+  if (type === 'Food and Beverage') return ['Fresh menu options', 'In-store experience', 'Customer service'];
+  return ['Professional services', 'Customer support', 'Tailored solutions'];
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function buildSafeVoiceFallback(companyName: string | undefined): string {
+  const name = (companyName || 'our business').trim();
+  return `Discover ${name}, where quality service and a premium customer experience come first. Our team helps you choose the right solution quickly and confidently. Choose ${name} for trusted expertise and real value.`;
 }

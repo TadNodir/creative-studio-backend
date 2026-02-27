@@ -241,17 +241,7 @@ async function requestOpenAiScript(
   systemPrompt: string,
   userPrompt: string,
 ): Promise<string> {
-  const responsesText = await requestOpenAiScriptViaResponses(apiKey, model, systemPrompt, userPrompt);
-  if (responsesText.trim()) {
-    return responsesText;
-  }
-
-  const chatText = await requestOpenAiScriptViaChatCompletions(apiKey, model, systemPrompt, userPrompt);
-  if (chatText.trim()) {
-    return chatText;
-  }
-
-  return '';
+  return requestOpenAiScriptViaResponses(apiKey, model, systemPrompt, userPrompt);
 }
 
 async function requestOpenAiScriptViaResponses(
@@ -293,49 +283,6 @@ async function requestOpenAiScriptViaResponses(
     console.error('[voice] OpenAI responses API returned empty output');
   }
   return text;
-}
-
-async function requestOpenAiScriptViaChatCompletions(
-  apiKey: string,
-  model: string,
-  systemPrompt: string,
-  userPrompt: string,
-): Promise<string> {
-  const response = await fetchWithRetry('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    timeoutMs: 6_000,
-    retries: 0,
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model,
-      messages: [
-        {
-          role: 'system',
-          content: systemPrompt,
-        },
-        { role: 'user', content: userPrompt },
-      ],
-      max_completion_tokens: 260,
-    }),
-  });
-
-  if (!response.ok) {
-    const detail = await safeReadText(response);
-    console.error(`[voice] OpenAI chat completions API failed (${response.status})`, detail);
-    return '';
-  }
-
-  const json = (await response.json()) as any;
-  const content = json?.choices?.[0]?.message?.content;
-  if (typeof content === 'string' && content.trim()) {
-    return content.trim();
-  }
-
-  console.error('[voice] OpenAI chat completions API returned empty output');
-  return '';
 }
 
 function inferBusinessType(seed: ScriptSeed): string {
