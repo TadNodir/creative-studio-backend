@@ -7,7 +7,14 @@ import { getIdempotentResponse, readIdempotencyKey, storeIdempotentResponse } fr
 import { prisma } from '../lib/prisma.js';
 import { makeR2Key, mimeTypeToExt, uploadBufferToR2 } from '../lib/r2.js';
 import { verifySignedExportRequestIfEnabled } from '../lib/signing.js';
-import { createRenderJobAndQueue, generateProjectFromBusiness, generateProjectFromUrl, getProjectWithRelations, updateProjectSpec } from '../services/projects.js';
+import {
+  createRenderJobAndQueue,
+  generateProjectFromBusiness,
+  generateProjectFromUrl,
+  getProjectWithRelations,
+  regenerateProjectVoiceover,
+  updateProjectSpec,
+} from '../services/projects.js';
 import { suggestBusinessCandidates } from '../services/business-resolver.js';
 import { coerceProjectSpec, serializeAsset, serializeRender } from '../services/serializers.js';
 
@@ -35,6 +42,12 @@ const updateSpecBodySchema = z.object({
 
 const exportBodySchema = z.object({
   kind: z.enum(['preview', 'final']).default('final'),
+});
+
+const regenerateVoiceBodySchema = z.object({
+  scriptText: z.string().trim().min(1).max(3000).optional(),
+  voiceId: z.string().trim().min(1).max(128).optional(),
+  generateScript: z.boolean().optional(),
 });
 
 const uploadMimeAllowlist: Record<'logo' | 'image' | 'music', Set<string>> = {
@@ -139,6 +152,15 @@ export const projectRoutes: FastifyPluginAsync = async (fastify) => {
       });
     }
     return reply.send(responseBody);
+  });
+
+  fastify.post('/api/projects/:projectId/voiceover/regenerate', {
+    config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
+  }, async (request, reply) => {
+    const params = z.object({ projectId: z.string().min(1) }).parse(request.params);
+    const body = regenerateVoiceBodySchema.parse(request.body ?? {});
+    const result = await regenerateProjectVoiceover(params.projectId, body);
+    return reply.send(result);
   });
 
   fastify.post('/api/projects/:projectId/assets/upload', {
