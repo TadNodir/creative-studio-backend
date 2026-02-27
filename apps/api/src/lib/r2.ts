@@ -56,11 +56,11 @@ export function makeR2Key(prefix: string, sourceName: string, fallbackExt?: stri
 export async function downloadUrlToR2(
   url: string,
   keyPrefix: string,
-  options: { maxBytes?: number; allowedMimePrefixes?: string[] } = {},
+  options: { maxBytes?: number; allowedMimePrefixes?: string[]; timeoutMs?: number; retries?: number } = {},
 ): Promise<{ publicUrl: string; r2Key: string; mimeType: string; bytes: number }> {
   const response = await fetchWithRetry(url, {
-    timeoutMs: 15_000,
-    retries: 2,
+    timeoutMs: options.timeoutMs ?? 15_000,
+    retries: options.retries ?? 2,
     headers: {
       'user-agent': 'VibeStudioBot/1.0',
       accept: '*/*',

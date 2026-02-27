@@ -100,9 +100,13 @@ export async function generateProjectFromBusiness(input: { query?: string; place
 
   const downloaded = await downloadAndPersistImages({
     projectId: project.id,
-    urls: result.resolved.photoUrls.slice(0, 12),
+    urls: result.resolved.photoUrls,
     source: 'places',
     prefix: `projects/${project.id}/places-photos`,
+    maxAssets: 6,
+    timeoutMs: 8_000,
+    retries: 1,
+    concurrency: 4,
   }).catch(async () => {
     const fallbacks = await getDeterministicPlaceholderImages(sourceValue, 10);
     return await persistRemoteImageUrlsAsAssets(project.id, fallbacks, 'places');
@@ -213,33 +217,51 @@ type DownloadAndPersistImagesInput = {
   urls: string[];
   source: 'scrape' | 'places';
   prefix: string;
+  maxAssets?: number;
+  timeoutMs?: number;
+  retries?: number;
+  concurrency?: number;
 };
 
 async function downloadAndPersistImages(input: DownloadAndPersistImagesInput) {
-  const selected = [...new Set(input.urls)].slice(0, 12);
+  const selected = [...new Set(input.urls)].slice(0, input.maxAssets ?? 12);
   const results: { assetId: string; url: string }[] = [];
+  const concurrency = Math.max(1, Math.min(input.concurrency ?? 4, selected.length || 1));
+  let index = 0;
 
-  for (const url of selected) {
-    try {
-      const uploaded = await downloadUrlToR2(url, input.prefix, {
-        maxBytes: 10 * 1024 * 1024,
-        allowedMimePrefixes: ['image/'],
-      });
-      const asset = await prisma.asset.create({
-        data: {
-          projectId: input.projectId,
-          type: 'image',
-          source: input.source,
-          originalUrl: redactUrlSecrets(url) ?? null,
-          r2Key: uploaded.r2Key,
-          mimeType: uploaded.mimeType,
-        },
-      });
-      results.push({ assetId: asset.id, url: uploaded.publicUrl });
-    } catch {
-      // Continue with best effort downloads; placeholder fallback handled by caller if needed.
+  async function worker() {
+    while (index < selected.length) {
+      const currentIndex = index;
+      index += 1;
+      const url = selected[currentIndex];
+      if (!url) {
+        continue;
+      }
+      try {
+        const uploaded = await downloadUrlToR2(url, input.prefix, {
+          maxBytes: 10 * 1024 * 1024,
+          allowedMimePrefixes: ['image/'],
+          timeoutMs: input.timeoutMs,
+          retries: input.retries,
+        });
+        const asset = await prisma.asset.create({
+          data: {
+            projectId: input.projectId,
+            type: 'image',
+            source: input.source,
+            originalUrl: redactUrlSecrets(url) ?? null,
+            r2Key: uploaded.r2Key,
+            mimeType: uploaded.mimeType,
+          },
+        });
+        results.push({ assetId: asset.id, url: uploaded.publicUrl });
+      } catch {
+        // Continue with best effort downloads; placeholder fallback handled by caller if needed.
+      }
     }
   }
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
   if (results.length === 0) {
     throw new Error('No images downloaded');
