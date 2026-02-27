@@ -15,6 +15,9 @@ export type ResolvedBusiness = {
   phone: string;
   websiteUrl: string;
   photoUrls: string[];
+  businessType?: string;
+  businessDescription?: string;
+  services?: string[];
   logoUrl?: string;
 };
 
@@ -86,6 +89,9 @@ async function mockResolveBusiness(
       phone: '(555) 010-2026',
       websiteUrl: 'https://example.com',
       photoUrls,
+      businessType: 'Local Business',
+      businessDescription: 'A trusted local business focused on quality service and customer satisfaction.',
+      services: ['Professional services', 'Customer support', 'Tailored solutions'],
       logoUrl: photoUrls[0],
     },
   };
@@ -131,7 +137,7 @@ async function googlePlaceDetails(apiKey: string, placeId: string): Promise<Reso
   const detailsUrl = new URL('https://maps.googleapis.com/maps/api/place/details/json');
   detailsUrl.searchParams.set(
     'fields',
-    'name,formatted_address,formatted_phone_number,website,photos,url',
+    'name,formatted_address,formatted_phone_number,website,photos,url,types,editorial_summary',
   );
   detailsUrl.searchParams.set('place_id', placeId);
   detailsUrl.searchParams.set('key', apiKey);
@@ -140,6 +146,7 @@ async function googlePlaceDetails(apiKey: string, placeId: string): Promise<Reso
   if (!response.ok) throw new Error(`Place details failed: ${response.status}`);
   const json = (await response.json()) as any;
   const result = json.result ?? {};
+  const types = Array.isArray(result.types) ? (result.types as string[]) : [];
   const photos = Array.isArray(result.photos) ? result.photos : [];
   const photoUrls = photos.slice(0, 12).map((photo: any) => {
     const u = new URL('https://maps.googleapis.com/maps/api/place/photo');
@@ -156,5 +163,41 @@ async function googlePlaceDetails(apiKey: string, placeId: string): Promise<Reso
     phone: result.formatted_phone_number ?? '',
     websiteUrl: result.website ?? result.url ?? 'https://example.com',
     photoUrls: fallbackPhotos,
+    businessType: mapPlaceType(types[0]),
+    businessDescription:
+      result?.editorial_summary?.overview ??
+      `${result.name ?? 'This business'} is focused on delivering a premium customer experience.`,
+    services: mapServicesFromTypes(types),
   };
+}
+
+function mapPlaceType(primaryType: string | undefined): string {
+  if (!primaryType) return 'Local Business';
+  const value = primaryType.toLowerCase();
+  if (value.includes('car') || value.includes('auto') || value.includes('dealership')) return 'Automotive';
+  if (value.includes('dentist') || value.includes('doctor') || value.includes('hospital') || value.includes('clinic')) return 'Healthcare';
+  if (value.includes('restaurant') || value.includes('cafe') || value.includes('bakery') || value.includes('food')) return 'Food and Beverage';
+  if (value.includes('spa') || value.includes('beauty') || value.includes('hair')) return 'Beauty and Wellness';
+  if (value.includes('hotel') || value.includes('lodging') || value.includes('resort')) return 'Hospitality';
+  return 'Local Business';
+}
+
+function mapServicesFromTypes(types: string[]): string[] {
+  const joined = types.map((t) => t.toLowerCase());
+  if (joined.some((t) => t.includes('car') || t.includes('auto') || t.includes('dealership'))) {
+    return ['Vehicle sales', 'Consultations', 'Customer support'];
+  }
+  if (joined.some((t) => t.includes('dentist') || t.includes('doctor') || t.includes('clinic') || t.includes('hospital'))) {
+    return ['Consultations', 'Care services', 'Personalized treatment support'];
+  }
+  if (joined.some((t) => t.includes('restaurant') || t.includes('cafe') || t.includes('food') || t.includes('bakery'))) {
+    return ['Fresh menu options', 'In-store experience', 'Customer service'];
+  }
+  if (joined.some((t) => t.includes('spa') || t.includes('beauty') || t.includes('hair'))) {
+    return ['Personal care services', 'Consultations', 'Tailored treatments'];
+  }
+  if (joined.some((t) => t.includes('hotel') || t.includes('lodging') || t.includes('resort'))) {
+    return ['Guest services', 'Comfortable stays', 'Premium amenities'];
+  }
+  return ['Professional services', 'Customer support', 'Tailored solutions'];
 }

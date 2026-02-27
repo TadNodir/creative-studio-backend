@@ -6,6 +6,9 @@ export type ScriptSeed = {
   address?: string;
   phone?: string;
   websiteUrl?: string;
+  businessType?: string;
+  businessDescription?: string;
+  services?: string[];
   durationSec?: number;
 };
 
@@ -32,34 +35,53 @@ export async function generateMarketingScriptWithOpenAi(seed: ScriptSeed): Promi
   }
 
   const durationSec = Math.max(10, Math.min(120, seed.durationSec ?? 30));
-  const primaryPrompt = [
-    `Business: ${seed.companyName || 'Business'}`,
-    seed.address ? `Context address (do NOT say in script): ${seed.address}` : '',
-    seed.phone ? `Context phone (do NOT say in script): ${seed.phone}` : '',
-    seed.websiteUrl ? `Context website (do NOT say in script): ${seed.websiteUrl}` : '',
-    `Target duration: about ${durationSec} seconds`,
-    'Write one concise ad voiceover script that sounds premium and conversion-focused.',
-    'Requirements:',
-    '- Plain text only, no markdown, no emojis, no hashtags.',
-    '- Keep it natural, premium, and conversion-focused with one clear call to action.',
-    '- Do NOT mention any address, phone number, URL, domain, www, or http.',
-    '- Do NOT include URLs, domain names, "www", "http", or "dot com".',
-    '- Do NOT read out website links.',
-    '- Max 70 words total so it fits in 30 seconds comfortably.',
-  ]
-    .filter(Boolean)
-    .join('\n');
-  const retryPrompt = [
-    `Business: ${seed.companyName || 'Business'}`,
-    'Return exactly one short ad voiceover script sentence block.',
-    'No phone, no address, no website, no URLs.',
-    'Max 55 words.',
-    'Plain text only.',
+  const systemPrompt = [
+    'You are a professional advertising copywriter specializing in short video ad voiceovers for businesses.',
+    '',
+    'Your task is to generate a clear, engaging, and professional 30-second voiceover script.',
+    '',
+    'STRICT RULES:',
+    '- Do NOT include any website URLs',
+    '- Do NOT include phone numbers',
+    '- Do NOT include addresses or location details',
+    '- Do NOT use bullet points or formatting',
+    '- Do NOT use emojis',
+    '- Do NOT use hashtags',
+    '- Do NOT invent false claims or unrealistic promises',
+    '- Keep the tone professional, natural, and trustworthy',
+    '- The script must sound good when spoken aloud (TTS-friendly)',
+    '- Avoid overly complex words and jargon',
+    '- Write in full sentences only',
+    '',
+    'Length requirement:',
+    '- 60 to 85 words (suitable for ~30 second narration)',
+    '',
+    'Focus:',
+    '- Describe what the business does',
+    '- Highlight value and customer experience',
+    '- Maintain a confident, premium advertising tone',
   ].join('\n');
 
-  const prompts = [primaryPrompt, retryPrompt];
+  const businessType = inferBusinessType(seed);
+  const businessDescription = inferBusinessDescription(seed);
+  const services = inferServices(seed);
+  const userPrompt = [
+    'Write a professional 30-second video ad voiceover script for the following business.',
+    '',
+    `Business Name: ${seed.companyName || 'Business'}`,
+    `Business Type: ${businessType}`,
+    `Description: ${businessDescription}`,
+    `Products/Services: ${services}`,
+    'Tone: Professional and engaging',
+    '',
+    'The voiceover should introduce the business, explain what makes it valuable, and create a positive impression suitable for a TV or streaming advertisement.',
+    `Target duration: ${durationSec} seconds.`,
+  ].join('\n');
+
+  const retryUserPrompt = `${userPrompt}\n\nRetry constraints: Return one plain-text paragraph between 60 and 85 words. No URLs, no phone numbers, no address.`;
+  const prompts = [userPrompt, retryUserPrompt];
   for (let attempt = 0; attempt < prompts.length; attempt += 1) {
-    const rawText = await requestOpenAiScript(apiKey, env.OPENAI_MODEL, prompts[attempt]);
+    const rawText = await requestOpenAiScript(apiKey, env.OPENAI_MODEL, systemPrompt, prompts[attempt]);
     if (!rawText) continue;
     const constrained = enforceVoiceoverConstraints(normalizeScriptText(rawText), seed);
     if (constrained) {
@@ -188,7 +210,7 @@ function enforceVoiceoverConstraints(text: string, seed: ScriptSeed): string {
   }
 
   const words = noUrl.split(' ').filter(Boolean);
-  const limited = words.slice(0, 70).join(' ').trim();
+  const limited = words.slice(0, 85).join(' ').trim();
   return limited || noUrl;
 }
 
@@ -210,14 +232,15 @@ async function safeReadText(response: Response): Promise<string> {
 async function requestOpenAiScript(
   apiKey: string,
   model: string,
-  prompt: string,
+  systemPrompt: string,
+  userPrompt: string,
 ): Promise<string> {
-  const responsesText = await requestOpenAiScriptViaResponses(apiKey, model, prompt);
+  const responsesText = await requestOpenAiScriptViaResponses(apiKey, model, systemPrompt, userPrompt);
   if (responsesText.trim()) {
     return responsesText;
   }
 
-  const chatText = await requestOpenAiScriptViaChatCompletions(apiKey, model, prompt);
+  const chatText = await requestOpenAiScriptViaChatCompletions(apiKey, model, systemPrompt, userPrompt);
   if (chatText.trim()) {
     return chatText;
   }
@@ -228,7 +251,8 @@ async function requestOpenAiScript(
 async function requestOpenAiScriptViaResponses(
   apiKey: string,
   model: string,
-  prompt: string,
+  systemPrompt: string,
+  userPrompt: string,
 ): Promise<string> {
   const response = await fetchWithRetry('https://api.openai.com/v1/responses', {
     method: 'POST',
@@ -243,10 +267,9 @@ async function requestOpenAiScriptViaResponses(
       input: [
         {
           role: 'system',
-          content:
-            'You write short direct voiceover scripts for local business promo videos that maximize leads.',
+          content: systemPrompt,
         },
-        { role: 'user', content: prompt },
+        { role: 'user', content: userPrompt },
       ],
       max_output_tokens: 260,
     }),
@@ -269,7 +292,8 @@ async function requestOpenAiScriptViaResponses(
 async function requestOpenAiScriptViaChatCompletions(
   apiKey: string,
   model: string,
-  prompt: string,
+  systemPrompt: string,
+  userPrompt: string,
 ): Promise<string> {
   const response = await fetchWithRetry('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
@@ -284,10 +308,9 @@ async function requestOpenAiScriptViaChatCompletions(
       messages: [
         {
           role: 'system',
-          content:
-            'You write short direct voiceover scripts for local business promo videos that maximize leads.',
+          content: systemPrompt,
         },
-        { role: 'user', content: prompt },
+        { role: 'user', content: userPrompt },
       ],
       max_tokens: 260,
     }),
@@ -307,4 +330,34 @@ async function requestOpenAiScriptViaChatCompletions(
 
   console.error('[voice] OpenAI chat completions API returned empty output');
   return '';
+}
+
+function inferBusinessType(seed: ScriptSeed): string {
+  if (seed.businessType?.trim()) return seed.businessType.trim();
+  const name = (seed.companyName || '').toLowerCase();
+  if (name.includes('auto') || name.includes('motors') || name.includes('tesla')) return 'Automotive';
+  if (name.includes('dental') || name.includes('clinic') || name.includes('medical')) return 'Healthcare';
+  if (name.includes('hotel') || name.includes('resort')) return 'Hospitality';
+  if (name.includes('salon') || name.includes('spa')) return 'Beauty and Wellness';
+  if (name.includes('restaurant') || name.includes('cafe') || name.includes('pizza')) return 'Food and Beverage';
+  return 'Local Business';
+}
+
+function inferBusinessDescription(seed: ScriptSeed): string {
+  if (seed.businessDescription?.trim()) return seed.businessDescription.trim();
+  const name = seed.companyName || 'This business';
+  return `${name} focuses on delivering quality products and services with a strong customer experience.`;
+}
+
+function inferServices(seed: ScriptSeed): string {
+  if (Array.isArray(seed.services) && seed.services.length > 0) {
+    return seed.services.filter(Boolean).join(', ');
+  }
+  const type = inferBusinessType(seed);
+  if (type === 'Automotive') return 'Vehicle sales, consultations, and customer support';
+  if (type === 'Healthcare') return 'Consultations, treatment support, and patient care';
+  if (type === 'Hospitality') return 'Guest services, stays, and premium amenities';
+  if (type === 'Beauty and Wellness') return 'Personal care services and tailored treatments';
+  if (type === 'Food and Beverage') return 'Menu offerings, dine-in experience, and customer service';
+  return 'Professional services and tailored customer solutions';
 }

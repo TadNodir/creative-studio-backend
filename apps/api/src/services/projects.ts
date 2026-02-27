@@ -129,7 +129,11 @@ export async function generateProjectFromBusiness(input: { query?: string; place
     imageUrls: downloaded.map((d) => d.url),
     sourceHint: sourceValue,
   });
-  const hydratedSpec = await hydrateInitialVoiceover(project.id, spec);
+  const hydratedSpec = await hydrateInitialVoiceover(project.id, spec, {
+    businessType: result.resolved.businessType,
+    businessDescription: result.resolved.businessDescription,
+    services: result.resolved.services,
+  });
 
   projectSpecSchema.parse(hydratedSpec);
   await assertProjectSpecMediaUrlsSafe(hydratedSpec);
@@ -227,7 +231,7 @@ export async function regenerateProjectVoiceover(
 ) {
   const project = await prisma.project.findUnique({
     where: { id: projectId },
-    select: { id: true, specJson: true },
+    select: { id: true, specJson: true, sourceType: true, sourceValue: true },
   });
   if (!project) throw new AppError(404, 'Project not found');
 
@@ -243,11 +247,29 @@ export async function regenerateProjectVoiceover(
     if (!hasOpenAiConfig()) {
       throw new AppError(400, 'OPENAI_API_KEY is not configured');
     }
+    let businessType: string | undefined;
+    let businessDescription: string | undefined;
+    let services: string[] | undefined;
+    if (project.sourceType === 'business') {
+      try {
+        const resolved = await resolveBusiness({ placeId: project.sourceValue });
+        if (resolved.resolved) {
+          businessType = resolved.resolved.businessType;
+          businessDescription = resolved.resolved.businessDescription;
+          services = resolved.resolved.services;
+        }
+      } catch {
+        // Keep generation robust even if details refresh fails.
+      }
+    }
     scriptText = await generateMarketingScriptWithOpenAi({
       companyName: spec.tracks.bottomBanner.companyName || spec.tracks.endScreen.companyName,
       address: spec.tracks.bottomBanner.address || spec.tracks.endScreen.address,
       phone: spec.tracks.bottomBanner.phone || spec.tracks.endScreen.phone,
       websiteUrl: spec.tracks.bottomBanner.websiteUrl || spec.tracks.endScreen.websiteUrl,
+      businessType,
+      businessDescription,
+      services,
       durationSec: spec.format.durationSec,
     });
   }
@@ -389,7 +411,11 @@ function websiteHostname(url: string) {
   }
 }
 
-async function hydrateInitialVoiceover(projectId: string, spec: ProjectSpec): Promise<ProjectSpec> {
+async function hydrateInitialVoiceover(
+  projectId: string,
+  spec: ProjectSpec,
+  context?: { businessType?: string; businessDescription?: string; services?: string[] },
+): Promise<ProjectSpec> {
   let nextSpec: ProjectSpec = { ...spec, tracks: { ...spec.tracks, voice: { ...spec.tracks.voice } } };
 
   if (hasOpenAiConfig()) {
@@ -400,6 +426,9 @@ async function hydrateInitialVoiceover(projectId: string, spec: ProjectSpec): Pr
           address: nextSpec.tracks.bottomBanner.address || nextSpec.tracks.endScreen.address,
           phone: nextSpec.tracks.bottomBanner.phone || nextSpec.tracks.endScreen.phone,
           websiteUrl: nextSpec.tracks.bottomBanner.websiteUrl || nextSpec.tracks.endScreen.websiteUrl,
+          businessType: context?.businessType,
+          businessDescription: context?.businessDescription,
+          services: context?.services,
           durationSec: nextSpec.format.durationSec,
         }),
         6_000,
