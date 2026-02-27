@@ -8,6 +8,7 @@ import { prisma } from '../lib/prisma.js';
 import { makeR2Key, mimeTypeToExt, uploadBufferToR2 } from '../lib/r2.js';
 import { verifySignedExportRequestIfEnabled } from '../lib/signing.js';
 import { createRenderJobAndQueue, generateProjectFromBusiness, generateProjectFromUrl, getProjectWithRelations, updateProjectSpec } from '../services/projects.js';
+import { suggestBusinessCandidates } from '../services/business-resolver.js';
 import { coerceProjectSpec, serializeAsset, serializeRender } from '../services/serializers.js';
 
 const generateUrlBodySchema = z.object({
@@ -49,6 +50,16 @@ const uploadMaxBytes: Record<'logo' | 'image' | 'music', number> = {
 };
 
 export const projectRoutes: FastifyPluginAsync = async (fastify) => {
+  fastify.get('/api/places/suggest', {
+    config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+  }, async (request, reply) => {
+    const query = z.object({
+      query: z.string().trim().min(1).max(256),
+    }).parse(request.query);
+    const candidates = await suggestBusinessCandidates(query.query);
+    return reply.send({ candidates });
+  });
+
   fastify.post('/api/projects/generate/url', {
     config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
   }, async (request, reply) => {

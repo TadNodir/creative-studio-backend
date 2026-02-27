@@ -36,11 +36,22 @@ export async function resolveBusiness(
   }
 
   const query = input.query ?? '';
-  const candidates = await googleFindCandidates(apiKey, query);
+  const candidates = await googleSuggestCandidates(apiKey, query);
   if (candidates.length === 1) {
     return { resolved: await googlePlaceDetails(apiKey, candidates[0].placeId) };
   }
   return { candidates };
+}
+
+export async function suggestBusinessCandidates(query: string): Promise<BusinessCandidate[]> {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+  const apiKey = getEnv().GOOGLE_PLACES_API_KEY?.trim();
+  if (!apiKey) {
+    const mock = await mockResolveBusiness({ query: trimmed });
+    return (mock.candidates ?? []).slice(0, 8);
+  }
+  return googleSuggestCandidates(apiKey, trimmed);
 }
 
 async function mockResolveBusiness(
@@ -86,6 +97,30 @@ async function googleFindCandidates(apiKey: string, query: string): Promise<Busi
     name: c.name ?? 'Unknown',
     address: c.formatted_address ?? '',
     placeId: c.place_id,
+  }));
+}
+
+async function googleSuggestCandidates(apiKey: string, query: string): Promise<BusinessCandidate[]> {
+  const autocompleteUrl = new URL('https://maps.googleapis.com/maps/api/place/autocomplete/json');
+  autocompleteUrl.searchParams.set('input', query);
+  autocompleteUrl.searchParams.set('types', 'establishment');
+  autocompleteUrl.searchParams.set('key', apiKey);
+  autocompleteUrl.searchParams.set('language', 'en');
+
+  const autoRes = await fetchWithRetry(autocompleteUrl, { timeoutMs: 10_000, retries: 1 });
+  if (!autoRes.ok) {
+    throw new Error(`Places autocomplete failed: ${autoRes.status}`);
+  }
+  const autoJson = (await autoRes.json()) as any;
+  const predictions = Array.isArray(autoJson.predictions) ? autoJson.predictions : [];
+  if (predictions.length === 0) {
+    return googleFindCandidates(apiKey, query);
+  }
+
+  return predictions.slice(0, 8).map((p: any) => ({
+    name: p.structured_formatting?.main_text ?? p.description ?? 'Unknown',
+    address: p.structured_formatting?.secondary_text ?? p.description ?? '',
+    placeId: p.place_id,
   }));
 }
 
