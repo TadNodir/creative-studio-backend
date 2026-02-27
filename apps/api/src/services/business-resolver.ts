@@ -51,7 +51,15 @@ export async function suggestBusinessCandidates(query: string): Promise<Business
     const mock = await mockResolveBusiness({ query: trimmed });
     return (mock.candidates ?? []).slice(0, 8);
   }
-  return googleSuggestCandidates(apiKey, trimmed);
+  const suggested = await googleSuggestCandidates(apiKey, trimmed).catch(() => []);
+  if (suggested.length > 0) return suggested;
+
+  const found = await googleFindCandidates(apiKey, trimmed).catch(() => []);
+  if (found.length > 0) return found.slice(0, 8);
+
+  // Keep UI usable even when Places returns no candidates for the query.
+  const mock = await mockResolveBusiness({ query: trimmed });
+  return (mock.candidates ?? []).slice(0, 8);
 }
 
 async function mockResolveBusiness(
@@ -103,7 +111,6 @@ async function googleFindCandidates(apiKey: string, query: string): Promise<Busi
 async function googleSuggestCandidates(apiKey: string, query: string): Promise<BusinessCandidate[]> {
   const autocompleteUrl = new URL('https://maps.googleapis.com/maps/api/place/autocomplete/json');
   autocompleteUrl.searchParams.set('input', query);
-  autocompleteUrl.searchParams.set('types', 'establishment');
   autocompleteUrl.searchParams.set('key', apiKey);
   autocompleteUrl.searchParams.set('language', 'en');
 
@@ -113,10 +120,6 @@ async function googleSuggestCandidates(apiKey: string, query: string): Promise<B
   }
   const autoJson = (await autoRes.json()) as any;
   const predictions = Array.isArray(autoJson.predictions) ? autoJson.predictions : [];
-  if (predictions.length === 0) {
-    return googleFindCandidates(apiKey, query);
-  }
-
   return predictions.slice(0, 8).map((p: any) => ({
     name: p.structured_formatting?.main_text ?? p.description ?? 'Unknown',
     address: p.structured_formatting?.secondary_text ?? p.description ?? '',
