@@ -59,15 +59,13 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     imageUrls: uploadedImages.map((a) => a.url),
     sourceHint: url,
   });
-  const hydratedSpec = await hydrateInitialVoiceover(project.id, spec);
-
-  projectSpecSchema.parse(hydratedSpec);
-  await assertProjectSpecMediaUrlsSafe(hydratedSpec);
+  projectSpecSchema.parse(spec);
+  await assertProjectSpecMediaUrlsSafe(spec);
 
   await prisma.project.update({
     where: { id: project.id },
     data: {
-      specJson: hydratedSpec as any,
+      specJson: spec as any,
     },
   });
 
@@ -77,7 +75,7 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     data: { lastPreviewRenderId: renderJobId },
   });
 
-  return { projectId: project.id, spec: hydratedSpec };
+  return { projectId: project.id, spec };
 }
 
 export async function generateProjectFromBusiness(input: { query?: string; placeId?: string }): Promise<{
@@ -111,8 +109,8 @@ export async function generateProjectFromBusiness(input: { query?: string; place
     urls: result.resolved.photoUrls,
     source: 'places',
     prefix: `projects/${project.id}/places-photos`,
-    maxAssets: 6,
-    timeoutMs: 8_000,
+    maxAssets: 4,
+    timeoutMs: 5_000,
     retries: 1,
     concurrency: 4,
   }).catch(async () => {
@@ -129,17 +127,11 @@ export async function generateProjectFromBusiness(input: { query?: string; place
     imageUrls: downloaded.map((d) => d.url),
     sourceHint: sourceValue,
   });
-  const hydratedSpec = await hydrateInitialVoiceover(project.id, spec, {
-    businessType: result.resolved.businessType,
-    businessDescription: result.resolved.businessDescription,
-    services: result.resolved.services,
-  });
-
-  projectSpecSchema.parse(hydratedSpec);
-  await assertProjectSpecMediaUrlsSafe(hydratedSpec);
+  projectSpecSchema.parse(spec);
+  await assertProjectSpecMediaUrlsSafe(spec);
   await prisma.project.update({
     where: { id: project.id },
-    data: { specJson: hydratedSpec as any },
+    data: { specJson: spec as any },
   });
 
   const renderJobId = await createRenderJobAndQueue(project.id, 'preview');
@@ -148,7 +140,7 @@ export async function generateProjectFromBusiness(input: { query?: string; place
     data: { lastPreviewRenderId: renderJobId },
   });
 
-  return { projectId: project.id, spec: hydratedSpec };
+  return { projectId: project.id, spec };
 }
 
 export async function getProjectWithRelations(projectId: string) {
@@ -409,97 +401,4 @@ function websiteHostname(url: string) {
   } catch {
     return url;
   }
-}
-
-async function hydrateInitialVoiceover(
-  projectId: string,
-  spec: ProjectSpec,
-  context?: { businessType?: string; businessDescription?: string; services?: string[] },
-): Promise<ProjectSpec> {
-  let nextSpec: ProjectSpec = { ...spec, tracks: { ...spec.tracks, voice: { ...spec.tracks.voice } } };
-
-  if (hasOpenAiConfig()) {
-    try {
-      const scriptText = await withTimeout(
-        generateMarketingScriptWithOpenAi({
-          companyName: nextSpec.tracks.bottomBanner.companyName || nextSpec.tracks.endScreen.companyName,
-          address: nextSpec.tracks.bottomBanner.address || nextSpec.tracks.endScreen.address,
-          phone: nextSpec.tracks.bottomBanner.phone || nextSpec.tracks.endScreen.phone,
-          websiteUrl: nextSpec.tracks.bottomBanner.websiteUrl || nextSpec.tracks.endScreen.websiteUrl,
-          businessType: context?.businessType,
-          businessDescription: context?.businessDescription,
-          services: context?.services,
-          durationSec: nextSpec.format.durationSec,
-        }),
-        25_000,
-        'OpenAI script generation timed out for initial project generation',
-      );
-      if (scriptText) {
-        nextSpec.tracks.voice.scriptText = scriptText;
-      }
-    } catch (error) {
-      console.error('[voice] OpenAI script generation failed on initial project', error);
-      nextSpec.tracks.voice.scriptText = buildSafeVoiceFallback(nextSpec.tracks.bottomBanner.companyName);
-    }
-  }
-
-  if (!hasElevenLabsConfig() || !nextSpec.tracks.voice.enabled || !nextSpec.tracks.voice.scriptText.trim()) {
-    return nextSpec;
-  }
-
-  try {
-    const tts = await withTimeout(
-      synthesizeVoiceWithElevenLabs({
-        text: nextSpec.tracks.voice.scriptText,
-        voiceIdHint: nextSpec.tracks.voice.voiceId,
-      }),
-      10_000,
-      'ElevenLabs synthesis timed out for initial project generation',
-    );
-    const r2Key = `projects/${projectId}/tts/voice-${Date.now()}-${randomUUID()}.mp3`;
-    const publicUrl = await uploadBufferToR2(tts.buffer, r2Key, tts.mimeType || 'audio/mpeg');
-    await prisma.asset.create({
-      data: {
-        projectId,
-        type: 'voice',
-        source: 'tts',
-        originalUrl: null,
-        r2Key,
-        mimeType: tts.mimeType || 'audio/mpeg',
-      },
-    });
-    nextSpec = {
-      ...nextSpec,
-      tracks: {
-        ...nextSpec.tracks,
-        voice: {
-          ...nextSpec.tracks.voice,
-          ttsAssetUrl: publicUrl,
-        },
-      },
-    };
-  } catch (error) {
-    console.error('[voice] ElevenLabs generation failed on initial project', error);
-  }
-
-  return nextSpec;
-}
-
-async function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
-  let timer: NodeJS.Timeout | null = null;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<T>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), ms);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-function buildSafeVoiceFallback(companyName: string | undefined): string {
-  const name = (companyName || 'our business').trim();
-  return `Discover ${name}, where quality service and a premium customer experience come first. Our team helps you choose the right solution quickly and confidently. Choose ${name} for trusted expertise and real value, and experience the difference today.`;
 }
