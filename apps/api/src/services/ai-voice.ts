@@ -260,31 +260,10 @@ async function requestOpenAiScriptViaResponses(
     },
     body: JSON.stringify({
       model,
-      input: [
-        {
-          role: "system",
-          content: [
-            {
-              type: "text",
-              text: systemPrompt,
-            },
-          ],
-        },
-        {
-          role: "user",
-          content: [
-            {
-              type: "text",
-              text: userPrompt,
-            },
-          ],
-        },
-      ],
-      text: {
-        format: { type: "text" },
-      },
+      input: `${systemPrompt}\n\n${userPrompt}`,
       max_output_tokens: 260,
-    }),
+    })
+    ,
   });
 
   if (!response.ok) {
