@@ -252,8 +252,8 @@ async function requestOpenAiScriptViaResponses(
 ): Promise<string> {
   const response = await fetchWithRetry('https://api.openai.com/v1/responses', {
     method: 'POST',
-    timeoutMs: 6_000,
-    retries: 0,
+    timeoutMs: 20000,
+    retries: 1,
     headers: {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
@@ -262,11 +262,27 @@ async function requestOpenAiScriptViaResponses(
       model,
       input: [
         {
-          role: 'system',
-          content: systemPrompt,
+          role: "system",
+          content: [
+            {
+              type: "text",
+              text: systemPrompt,
+            },
+          ],
         },
-        { role: 'user', content: userPrompt },
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: userPrompt,
+            },
+          ],
+        },
       ],
+      text: {
+        format: { type: "text" },
+      },
       max_output_tokens: 260,
     }),
   });
@@ -278,10 +294,16 @@ async function requestOpenAiScriptViaResponses(
   }
 
   const json = (await response.json()) as any;
+
+  // Debug log (keep temporarily)
+  console.log("[voice] OpenAI raw response:", JSON.stringify(json).slice(0, 500));
+
   const text = extractOpenAiOutputText(json);
+
   if (!text.trim()) {
-    console.error('[voice] OpenAI responses API returned empty output');
+    console.error('[voice] OpenAI responses API returned empty output', json);
   }
+
   return text;
 }
 
