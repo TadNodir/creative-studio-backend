@@ -32,56 +32,42 @@ export async function generateMarketingScriptWithOpenAi(seed: ScriptSeed): Promi
   }
 
   const durationSec = Math.max(10, Math.min(120, seed.durationSec ?? 30));
-  const prompt = [
+  const primaryPrompt = [
     `Business: ${seed.companyName || 'Business'}`,
-    seed.address ? `Address: ${seed.address}` : '',
-    seed.phone ? `Phone: ${seed.phone}` : '',
-    seed.websiteUrl ? `Website (for context only, do NOT say it): ${seed.websiteUrl}` : '',
+    seed.address ? `Context address (do NOT say in script): ${seed.address}` : '',
+    seed.phone ? `Context phone (do NOT say in script): ${seed.phone}` : '',
+    seed.websiteUrl ? `Context website (do NOT say in script): ${seed.websiteUrl}` : '',
     `Target duration: about ${durationSec} seconds`,
-    'Write one concise ad voiceover script.',
+    'Write one concise ad voiceover script that sounds premium and conversion-focused.',
     'Requirements:',
     '- Plain text only, no markdown, no emojis, no hashtags.',
     '- Keep it natural, premium, and conversion-focused with one clear call to action.',
+    '- Do NOT mention any address, phone number, URL, domain, www, or http.',
     '- Do NOT include URLs, domain names, "www", "http", or "dot com".',
     '- Do NOT read out website links.',
     '- Max 70 words total so it fits in 30 seconds comfortably.',
   ]
     .filter(Boolean)
     .join('\n');
+  const retryPrompt = [
+    `Business: ${seed.companyName || 'Business'}`,
+    'Return exactly one short ad voiceover script sentence block.',
+    'No phone, no address, no website, no URLs.',
+    'Max 55 words.',
+    'Plain text only.',
+  ].join('\n');
 
-  const response = await fetchWithRetry('https://api.openai.com/v1/responses', {
-    method: 'POST',
-    timeoutMs: 20_000,
-    retries: 1,
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: env.OPENAI_MODEL,
-      input: [
-        {
-          role: 'system',
-          content:
-            'You write short direct voiceover scripts for local business promo videos that maximize leads.',
-        },
-        { role: 'user', content: prompt },
-      ],
-      max_output_tokens: 260,
-    }),
-  });
-
-  if (!response.ok) {
-    const detail = await safeReadText(response);
-    throw new Error(`OpenAI request failed (${response.status}): ${detail}`);
+  const prompts = [primaryPrompt, retryPrompt];
+  for (let attempt = 0; attempt < prompts.length; attempt += 1) {
+    const rawText = await requestOpenAiScript(apiKey, env.OPENAI_MODEL, prompts[attempt]);
+    if (!rawText) continue;
+    const constrained = enforceVoiceoverConstraints(normalizeScriptText(rawText), seed);
+    if (constrained) {
+      return constrained;
+    }
   }
 
-  const json = (await response.json()) as any;
-  const text = extractOpenAiOutputText(json);
-  if (!text) {
-    throw new Error('OpenAI returned empty script');
-  }
-  return enforceVoiceoverConstraints(normalizeScriptText(text));
+  return buildFallbackAdScript(seed);
 }
 
 export async function synthesizeVoiceWithElevenLabs(input: {
@@ -152,12 +138,25 @@ function extractOpenAiOutputText(json: any): string {
   if (typeof json?.output_text === 'string' && json.output_text.trim()) {
     return json.output_text;
   }
+  if (Array.isArray(json?.content)) {
+    const pieces = json.content
+      .map((c: any) => (typeof c?.text === 'string' ? c.text : ''))
+      .filter(Boolean);
+    if (pieces.length > 0) return pieces.join('\n');
+  }
   if (Array.isArray(json?.output)) {
     const pieces: string[] = [];
     for (const item of json.output) {
+      if (typeof item?.text === 'string') pieces.push(item.text);
       if (Array.isArray(item?.content)) {
         for (const content of item.content) {
-          if (typeof content?.text === 'string') pieces.push(content.text);
+          if (typeof content?.text === 'string') {
+            pieces.push(content.text);
+          } else if (typeof content?.output_text === 'string') {
+            pieces.push(content.output_text);
+          } else if (typeof content?.value === 'string') {
+            pieces.push(content.value);
+          }
         }
       }
     }
@@ -170,17 +169,33 @@ function normalizeScriptText(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, 3000);
 }
 
-function enforceVoiceoverConstraints(text: string): string {
-  const noUrl = text
+function enforceVoiceoverConstraints(text: string, seed: ScriptSeed): string {
+  let noUrl = text
     .replace(/\bhttps?:\/\/\S+/gi, '')
     .replace(/\bwww\.\S+/gi, '')
     .replace(/\b\S+\.(com|net|org|io|co|de|us|uk|ai)\b/gi, '')
+    .replace(/\+?\d[\d\s().-]{6,}\d/g, '')
+    .replace(/\b\d{4,}\b/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+
+  const blockedPhrases = [seed.address, seed.phone, seed.websiteUrl]
+    .map((v) => (v || '').trim())
+    .filter(Boolean);
+  for (const phrase of blockedPhrases) {
+    const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    noUrl = noUrl.replace(new RegExp(escaped, 'gi'), '').replace(/\s+/g, ' ').trim();
+  }
 
   const words = noUrl.split(' ').filter(Boolean);
   const limited = words.slice(0, 70).join(' ').trim();
   return limited || noUrl;
+}
+
+function buildFallbackAdScript(seed: ScriptSeed): string {
+  const name = (seed.companyName || 'our business').trim();
+  const raw = `Discover ${name}, where quality service and standout results come first. Our team helps you find the right solution fast, with a smooth and professional experience from start to finish. Choose ${name} for trusted expertise, premium care, and real value. Visit us today and see why so many customers choose us again and again.`;
+  return enforceVoiceoverConstraints(normalizeScriptText(raw), seed);
 }
 
 async function safeReadText(response: Response): Promise<string> {
@@ -190,4 +205,41 @@ async function safeReadText(response: Response): Promise<string> {
   } catch {
     return 'unknown error';
   }
+}
+
+async function requestOpenAiScript(
+  apiKey: string,
+  model: string,
+  prompt: string,
+): Promise<string> {
+  const response = await fetchWithRetry('https://api.openai.com/v1/responses', {
+    method: 'POST',
+    timeoutMs: 20_000,
+    retries: 1,
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model,
+      input: [
+        {
+          role: 'system',
+          content:
+            'You write short direct voiceover scripts for local business promo videos that maximize leads.',
+        },
+        { role: 'user', content: prompt },
+      ],
+      max_output_tokens: 260,
+    }),
+  });
+
+  if (!response.ok) {
+    const detail = await safeReadText(response);
+    console.error(`[voice] OpenAI request failed (${response.status})`, detail);
+    return '';
+  }
+
+  const json = (await response.json()) as any;
+  return extractOpenAiOutputText(json);
 }
