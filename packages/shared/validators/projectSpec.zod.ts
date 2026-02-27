@@ -78,11 +78,11 @@ export const projectSpecSchema = z.object({
     }
     lastEnd = scene.endSec;
   });
-  if (Math.abs(lastEnd - spec.format.durationSec) > 0.01) {
+  if (lastEnd - spec.format.durationSec > 0.01) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['format', 'durationSec'],
-      message: 'Scene timeline must end at format.durationSec',
+      message: 'Scene timeline must not exceed format.durationSec',
     });
   }
 });

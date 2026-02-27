@@ -14,7 +14,7 @@ export type SpecSeedInput = {
 export async function buildInitialProjectSpec(input: SpecSeedInput): Promise<ProjectSpec> {
   const durationSec = 30;
   const sceneCount = 6;
-  const sceneDuration = durationSec / sceneCount;
+  const sceneDuration = 4;
   const imagePool =
     input.imageUrls && input.imageUrls.length > 0
       ? input.imageUrls

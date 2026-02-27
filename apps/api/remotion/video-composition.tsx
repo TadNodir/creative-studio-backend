@@ -15,7 +15,10 @@ export const VibeStudioComposition: React.FC<{ spec: ProjectSpec }> = ({ spec })
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const totalFrames = Math.round(spec.format.durationSec * fps);
-  const endStartFrame = Math.max(0, totalFrames - 5 * fps);
+  const slideshowEndSec = spec.scenes.length > 0
+    ? Math.max(0, ...spec.scenes.map((s) => s.endSec))
+    : Math.max(0, spec.format.durationSec - 5);
+  const endStartFrame = Math.max(0, Math.round(Math.min(spec.format.durationSec, slideshowEndSec) * fps));
 
   return (
     <AbsoluteFill style={{ backgroundColor: '#000', color: '#fff', fontFamily: 'Arial, sans-serif' }}>
