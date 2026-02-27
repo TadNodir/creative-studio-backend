@@ -274,7 +274,6 @@ async function requestOpenAiScriptViaResponses(
 
   const json = (await response.json()) as any;
 
-  // Debug log (keep temporarily)
   console.log("[voice] OpenAI raw response:", JSON.stringify(json).slice(0, 500));
 
   const text = extractOpenAiOutputText(json);
