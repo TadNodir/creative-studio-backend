@@ -36,7 +36,7 @@ export const VibeStudioComposition: React.FC<{ spec: ProjectSpec }> = ({ spec })
       ) : null}
 
       {spec.tracks.qrCode.enabled ? (
-        <QrPlaceholder targetUrl={spec.tracks.qrCode.targetUrl} />
+        <QrOverlay targetUrl={spec.tracks.qrCode.targetUrl} />
       ) : null}
 
       {spec.tracks.music.enabled && spec.tracks.music.assetUrl ? (
@@ -199,37 +199,27 @@ const EndScreen: React.FC<{ spec: ProjectSpec }> = ({ spec }) => {
   );
 };
 
-const QrPlaceholder: React.FC<{ targetUrl: string }> = ({ targetUrl }) => (
+const QrOverlay: React.FC<{ targetUrl: string }> = ({ targetUrl }) => {
+  const data = encodeURIComponent((targetUrl || 'https://example.com').trim());
+  const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=260x260&margin=0&format=png&data=${data}`;
+  return (
   <div
     style={{
       position: 'absolute',
       top: 28,
       right: 28,
-      width: 160,
-      height: 198,
+      width: 128,
+      height: 128,
       background: 'rgba(255,255,255,0.92)',
-      borderRadius: 14,
-      padding: 10,
-      color: '#0f172a',
-      display: 'flex',
-      flexDirection: 'column',
-      gap: 8,
+      borderRadius: 12,
+      padding: 8,
       boxShadow: '0 10px 30px rgba(0,0,0,0.35)',
     }}
   >
-    <div
-      style={{
-        width: 140,
-        height: 140,
-        background:
-          'repeating-linear-gradient(0deg, #111 0 6px, #fff 6px 12px), repeating-linear-gradient(90deg, #111 0 6px, #fff 6px 12px)',
-        backgroundBlendMode: 'multiply',
-        borderRadius: 8,
-      }}
-    />
-    <div style={{ fontSize: 11, lineHeight: 1.3, wordBreak: 'break-all' }}>{targetUrl}</div>
+    <Img src={qrSrc} style={{ width: '100%', height: '100%', objectFit: 'contain', borderRadius: 6 }} />
   </div>
-);
+  );
+};
 
 const LogoBadge: React.FC<{ logoUrl?: string; accentColor: string; size?: number }> = ({ logoUrl, accentColor, size = 96 }) => {
   const commonStyle: React.CSSProperties = {
