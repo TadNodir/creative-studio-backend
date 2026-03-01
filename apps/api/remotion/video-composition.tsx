@@ -13,11 +13,11 @@ import type { ProjectSpec, Scene, SceneTransition } from '../../../packages/shar
 export const VibeStudioComposition: React.FC<{ spec: ProjectSpec }> = ({ spec }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const totalFrames = Math.round(spec.format.durationSec * fps);
   const slideshowEndSec = spec.scenes.length > 0
     ? Math.max(0, ...spec.scenes.map((s) => s.endSec))
     : Math.max(0, spec.format.durationSec - 5);
   const endStartFrame = Math.max(0, Math.round(Math.min(spec.format.durationSec, slideshowEndSec) * fps));
+  const inEndWindow = spec.tracks.endScreen.enabled && frame >= endStartFrame;
 
   return (
     <AbsoluteFill style={{ backgroundColor: '#000', color: '#fff', fontFamily: 'Arial, sans-serif' }}>
@@ -31,11 +31,15 @@ export const VibeStudioComposition: React.FC<{ spec: ProjectSpec }> = ({ spec })
 
       {spec.tracks.endScreen.enabled ? (
         <Sequence from={endStartFrame}>
-          <EndScreen spec={spec} />
+          <EndScreen
+            spec={spec}
+            qrEnabled={spec.tracks.qrCode.enabled}
+            qrTargetUrl={spec.tracks.qrCode.targetUrl}
+          />
         </Sequence>
       ) : null}
 
-      {spec.tracks.qrCode.enabled ? (
+      {spec.tracks.qrCode.enabled && !inEndWindow ? (
         <QrOverlay targetUrl={spec.tracks.qrCode.targetUrl} />
       ) : null}
 
@@ -142,29 +146,35 @@ const BottomBanner: React.FC<{ spec: ProjectSpec }> = ({ spec }) => {
         left: 40,
         right: 40,
         bottom: 32,
-        height: 138,
-        borderRadius: 22,
+        height: 112,
+        borderRadius: 18,
         background: 'rgba(8, 15, 30, 0.82)',
         border: `2px solid ${t.accentColor}`,
         display: 'flex',
         alignItems: 'center',
-        padding: '20px 26px',
-        gap: 20,
+        padding: '14px 20px',
+        gap: 14,
         backdropFilter: 'blur(4px)',
       }}
     >
-      <LogoBadge logoUrl={t.logoUrl} accentColor={t.accentColor} />
+      <LogoBadge logoUrl={t.logoUrl} accentColor={t.accentColor} size={74} />
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 6 }}>
-        <div style={{ fontSize: 36, fontWeight: 700 }}>{t.companyName || 'Business'}</div>
-        <div style={{ fontSize: 20, opacity: 0.92 }}>{[t.address, t.phone].filter(Boolean).join(' • ')}</div>
-        <div style={{ fontSize: 20, color: t.accentColor }}>{t.websiteUrl}</div>
+        <div style={{ fontSize: 30, fontWeight: 700 }}>{t.companyName || 'Business'}</div>
+        <div style={{ fontSize: 18, opacity: 0.92 }}>{[t.address, t.phone].filter(Boolean).join(' • ')}</div>
+        <div style={{ fontSize: 18, color: t.accentColor }}>{t.websiteUrl}</div>
       </div>
     </div>
   );
 };
 
-const EndScreen: React.FC<{ spec: ProjectSpec }> = ({ spec }) => {
+const EndScreen: React.FC<{ spec: ProjectSpec; qrEnabled: boolean; qrTargetUrl: string }> = ({
+  spec,
+  qrEnabled,
+  qrTargetUrl,
+}) => {
   const t = spec.tracks.endScreen;
+  const data = encodeURIComponent((qrTargetUrl || 'https://example.com').trim());
+  const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=280x280&margin=0&format=png&data=${data}`;
   return (
     <AbsoluteFill
       style={{
@@ -194,6 +204,21 @@ const EndScreen: React.FC<{ spec: ProjectSpec }> = ({ spec }) => {
           <div style={{ fontSize: 28, opacity: 0.95, marginBottom: 8 }}>{t.phone}</div>
           <div style={{ fontSize: 30, color: t.accentColor, fontWeight: 700 }}>{t.websiteUrl}</div>
         </div>
+        {qrEnabled ? (
+          <div
+            style={{
+              width: 158,
+              height: 158,
+              borderRadius: 16,
+              background: 'rgba(255,255,255,0.96)',
+              padding: 10,
+              boxShadow: '0 8px 20px rgba(0,0,0,0.25)',
+              flexShrink: 0,
+            }}
+          >
+            <Img src={qrSrc} style={{ width: '100%', height: '100%', objectFit: 'contain', borderRadius: 8 }} />
+          </div>
+        ) : null}
       </div>
     </AbsoluteFill>
   );
@@ -208,8 +233,8 @@ const QrOverlay: React.FC<{ targetUrl: string }> = ({ targetUrl }) => {
       position: 'absolute',
       top: 28,
       right: 28,
-      width: 128,
-      height: 128,
+      width: 112,
+      height: 112,
       background: 'rgba(255,255,255,0.92)',
       borderRadius: 12,
       padding: 8,
