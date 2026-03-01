@@ -26,6 +26,7 @@ export async function buildInitialProjectSpec(input: SpecSeedInput): Promise<Pro
     endSec: (i + 1) * sceneDuration,
     imageUrl: imagePool[i % imagePool.length] ?? '',
     label: `Scene ${i + 1}`,
+    transition: 'fade' as const,
   }));
 
   const websiteUrl = normalizeWebsiteUrl(input.websiteUrl ?? input.sourceHint);

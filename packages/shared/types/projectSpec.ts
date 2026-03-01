@@ -1,4 +1,5 @@
 export type SectionId = 'slideshow' | 'banner' | 'end' | 'qr' | 'music' | 'voice' | 'ai';
+export type SceneTransition = 'fade' | 'slide-left' | 'slide-right' | 'zoom' | 'none';
 
 export interface Scene {
   id: string;
@@ -6,6 +7,7 @@ export interface Scene {
   endSec: number;
   imageUrl: string;
   label: string;
+  transition?: SceneTransition;
 }
 
 export interface BannerTrack {

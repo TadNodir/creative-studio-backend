@@ -7,10 +7,11 @@ const defaultSpec: ProjectSpec = {
   format: { width: 1920, height: 1080, fps: 30, durationSec: 30 },
   scenes: Array.from({ length: 6 }, (_, i) => ({
     id: `scene-${i + 1}`,
-    startSec: i * 5,
-    endSec: (i + 1) * 5,
+    startSec: i * 4,
+    endSec: (i + 1) * 4,
     imageUrl: '',
     label: `Scene ${i + 1}`,
+    transition: 'fade',
   })),
   tracks: {
     bottomBanner: {

@@ -6,6 +6,7 @@ const sceneSchema = z.object({
   endSec: z.number().positive(),
   imageUrl: z.string().default(''),
   label: z.string().min(1),
+  transition: z.enum(['fade', 'slide-left', 'slide-right', 'zoom', 'none']).optional().default('fade'),
 }).refine((scene) => scene.endSec > scene.startSec, {
   message: 'Scene endSec must be greater than startSec',
   path: ['endSec'],

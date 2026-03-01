@@ -5,11 +5,10 @@ import {
   Img,
   Sequence,
   interpolate,
-  spring,
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import type { ProjectSpec, Scene } from '../../../packages/shared/types/projectSpec.js';
+import type { ProjectSpec, Scene, SceneTransition } from '../../../packages/shared/types/projectSpec.js';
 
 export const VibeStudioComposition: React.FC<{ spec: ProjectSpec }> = ({ spec }) => {
   const frame = useCurrentFrame();
@@ -58,22 +57,34 @@ const SceneLayer: React.FC<{ scene: Scene; spec: ProjectSpec }> = ({ scene }) =>
 
   if (localFrame < 0 || localFrame >= duration) return null;
 
+  const transitionType = scene.transition ?? 'fade';
+  const transitionFrames = Math.max(6, Math.round(fps * 0.35));
+  const enterProgress = interpolate(localFrame, [0, transitionFrames], [0, 1], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const exitProgress = interpolate(localFrame, [duration - transitionFrames, duration - 1], [0, 1], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+
   const progress = interpolate(localFrame, [0, duration - 1], [0, 1], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const zoom = 1 + progress * 0.08;
+  const zoom = 1 + progress * 0.045;
   const driftX = interpolate(progress, [0, 1], [-2, 2]);
   const driftY = interpolate(progress, [0, 1], [2, -2]);
-  const opacityIn = spring({ fps, frame: localFrame, durationInFrames: 18 });
-  const opacityOut = spring({ fps, frame: duration - localFrame - 1, durationInFrames: 18 });
-  const opacity = Math.min(opacityIn, opacityOut);
+  const transitionStyle = getTransitionStyle(transitionType, enterProgress);
+  const opacityIn = transitionType === 'none' ? 1 : transitionStyle.opacity;
+  const opacityOut = transitionType === 'none' ? 1 : 1 - exitProgress * 0.9;
+  const opacity = Math.max(0, Math.min(1, Math.min(opacityIn, opacityOut)));
 
   return (
     <AbsoluteFill
       style={{
         opacity,
-        transform: `scale(${zoom}) translate(${driftX}%, ${driftY}%)`,
+        transform: `${transitionStyle.transform} scale(${zoom}) translate(${driftX}%, ${driftY}%)`,
       }}
     >
       {scene.imageUrl ? (
@@ -98,6 +109,29 @@ const SceneLayer: React.FC<{ scene: Scene; spec: ProjectSpec }> = ({ scene }) =>
     </AbsoluteFill>
   );
 };
+
+function getTransitionStyle(type: SceneTransition, progress: number): { opacity: number; transform: string } {
+  const p = Math.max(0, Math.min(1, progress));
+  switch (type) {
+    case 'slide-left': {
+      const x = (1 - p) * 8;
+      return { opacity: 0.45 + p * 0.55, transform: `translate3d(${x}%,0,0)` };
+    }
+    case 'slide-right': {
+      const x = (1 - p) * -8;
+      return { opacity: 0.45 + p * 0.55, transform: `translate3d(${x}%,0,0)` };
+    }
+    case 'zoom': {
+      const scale = 1.08 - p * 0.08;
+      return { opacity: 0.45 + p * 0.55, transform: `translate3d(0,0,0) scale(${scale})` };
+    }
+    case 'none':
+      return { opacity: 1, transform: 'translate3d(0,0,0)' };
+    case 'fade':
+    default:
+      return { opacity: 0.45 + p * 0.55, transform: 'translate3d(0,0,0)' };
+  }
+}
 
 const BottomBanner: React.FC<{ spec: ProjectSpec }> = ({ spec }) => {
   const t = spec.tracks.bottomBanner;
