@@ -249,6 +249,19 @@ Returns:
 }
 ```
 
+### 3b) Get Project Generation Status
+
+`GET /api/projects/:projectId/status`
+
+Returns:
+
+```json
+{
+  "generationStatus": "draft",
+  "lastUpdatedAt": "2026-03-03T10:25:00.000Z"
+}
+```
+
 ### 4) Save Project Spec
 
 `PUT /api/projects/:projectId/spec`
@@ -400,8 +413,33 @@ The `ProjectSpec` includes the frontend-required shape plus optional media URLs:
 
 - URL scraping is intentionally cheap and best-effort (metadata + image tags).
 - Business generation is mocked deterministically unless `GOOGLE_PLACES_API_KEY` is present.
-- TTS generation is not implemented yet; the schema supports `ttsAssetUrl` for future integration.
+- AI/TTS generation is best-effort and should run asynchronously so initial draft latency stays low.
 - Placeholder images are seeded to R2 on startup for deterministic fallback behavior.
+
+## Fast Draft + Async Enrichment Architecture
+
+To improve latency on `Generate a creative`, generation is split into 2 phases:
+
+1. Fast Draft (sync request path)
+- Strict request budget (`~10-12s`) with early return.
+- HTML fetch timeout: `2s`.
+- HEAD validation budget: `2s total`.
+- Quick candidate selection (`3-6` images) and immediate draft `ProjectSpec`.
+- If expensive work is slow, draft returns with remote URLs or placeholders and continues in background.
+- Project status is set to `draft` then `enriching`.
+
+2. Async Enrichment (BullMQ worker path)
+- Enrichment job runs in background via Redis queue.
+- Downloads better images concurrently (concurrency `6`, total budget `8s`, retries `1`).
+- Uploads to R2 and updates project scenes.
+- Applies cached domain metadata / brand kit (logo/accent color).
+- Optionally improves script + TTS (non-blocking for initial response).
+- Atomically persists updated spec and marks status `ready`.
+
+Caching strategy:
+- Domain metadata cache (OG + JSON-LD + candidate images), 24h.
+- Brand kit cache (logo + accent color), 24h.
+- Asset-by-URL cache (downloaded/uploaded result by URL hash), 7d.
 
 ## Security Hardening (Implemented + Required Ops)
 

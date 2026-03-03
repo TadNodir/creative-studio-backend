@@ -11,6 +11,7 @@ import {
   createRenderJobAndQueue,
   generateProjectFromBusiness,
   generateProjectFromUrl,
+  getProjectGenerationStatus,
   getProjectWithRelations,
   regenerateProjectVoiceover,
   updateProjectSpec,
@@ -104,6 +105,12 @@ export const projectRoutes: FastifyPluginAsync = async (fastify) => {
       assets: project.assets.map(serializeAsset),
       renders: project.renders.map(serializeRender),
     });
+  });
+
+  fastify.get('/api/projects/:projectId/status', async (request, reply) => {
+    const params = z.object({ projectId: z.string().min(1) }).parse(request.params);
+    const status = await getProjectGenerationStatus(params.projectId);
+    return reply.send(status);
   });
 
   fastify.put('/api/projects/:projectId/spec', {

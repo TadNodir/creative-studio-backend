@@ -6,12 +6,25 @@ import { prisma } from '../lib/prisma.js';
 import { downloadUrlToR2, uploadBufferToR2 } from '../lib/r2.js';
 import { getEnv } from '../env.js';
 import { guessMimeTypeFromUrl, redactUrlSecrets } from '../lib/http.js';
-import { assertRenderQueueCapacity, renderQueue } from '../lib/queue.js';
+import { assertRenderQueueCapacity, enrichmentQueue, renderQueue } from '../lib/queue.js';
 import { resolveBusiness } from './business-resolver.js';
 import { getDeterministicPlaceholderImages } from './placeholders.js';
-import { scrapeWebsiteMetadata } from './scraper.js';
 import { buildInitialProjectSpec } from './spec-builder.js';
 import { assertProjectSpecMediaUrlsSafe } from './spec-security.js';
+import {
+  extractDomain,
+  extractOgAndJsonLd,
+  fetchHtmlWithBudget,
+  getCachedBrandKit,
+  getCachedDomainMetadata,
+  getGenerationStatus,
+  headCheckCandidatesWithinBudget,
+  selectBestImageCandidates,
+  setCachedBrandKit,
+  setCachedDomainMetadata,
+  setGenerationStatus,
+  updateProjectSpecAtomic,
+} from './fast-generation.js';
 import {
   generateMarketingScriptWithOpenAi,
   hasElevenLabsConfig,
@@ -20,19 +33,48 @@ import {
 } from './ai-voice.js';
 
 export async function generateProjectFromUrl(url: string): Promise<{ projectId: string; spec: ProjectSpec }> {
-  let scraped:
-    | Awaited<ReturnType<typeof scrapeWebsiteMetadata>>
-    | undefined;
+  const startedAt = Date.now();
+  const requestBudgetMs = 11_000;
+  const domain = extractDomain(url);
+  const fallbackImages = await getDeterministicPlaceholderImages(url, 6);
+  let companyName = websiteHostname(url);
+  let websiteUrl = url;
+  let logoUrl = '';
+  let accentColor = '#2563EB';
+  let imageSources: string[] = fallbackImages;
+
   try {
-    scraped = await scrapeWebsiteMetadata(url);
+    const cached = await getCachedDomainMetadata(domain);
+    const brand = await getCachedBrandKit(domain);
+    if (cached) {
+      companyName = cached.title || companyName;
+      websiteUrl = url;
+      imageSources = selectBestImageCandidates(cached.candidateImages, 6);
+      if (cached.ogImage) logoUrl = cached.ogImage;
+      if (cached.themeColor) accentColor = normalizeHexColor(cached.themeColor) ?? accentColor;
+    } else {
+      const remaining = Math.max(2_000, requestBudgetMs - (Date.now() - startedAt));
+      const { html, finalUrl } = await fetchHtmlWithBudget(url, Math.min(2_000, remaining));
+      const parsed = extractOgAndJsonLd(html, finalUrl);
+      companyName = parsed.title || companyName;
+      websiteUrl = finalUrl;
+      imageSources = selectBestImageCandidates(parsed.candidateImages, 6);
+      if (parsed.ogImage) logoUrl = parsed.ogImage;
+      if (parsed.themeColor) accentColor = normalizeHexColor(parsed.themeColor) ?? accentColor;
+      await setCachedDomainMetadata(domain, parsed);
+      await setCachedBrandKit(domain, {
+        logoUrl: parsed.ogImage,
+        accentColor: parsed.themeColor,
+      });
+    }
+    if (brand?.logoUrl) logoUrl = brand.logoUrl;
+    if (brand?.accentColor) accentColor = normalizeHexColor(brand.accentColor) ?? accentColor;
   } catch {
-    scraped = undefined;
+    // fall back to placeholders and deterministic defaults
   }
 
-  const title = scraped?.title || websiteHostname(url);
-  const fallbackImages = await getDeterministicPlaceholderImages(url, 8);
-  const imageSources = scraped?.imageCandidates?.length ? scraped.imageCandidates : fallbackImages;
-
+  imageSources = await headCheckCandidatesWithinBudget(imageSources, 2_000);
+  if (imageSources.length === 0) imageSources = fallbackImages;
   const project = await prisma.project.create({
     data: {
       sourceType: 'url',
@@ -41,32 +83,35 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     },
   });
 
-  const uploadedImages = await downloadAndPersistImages({
-    projectId: project.id,
-    urls: imageSources,
-    source: 'scrape',
-    prefix: `projects/${project.id}/scraped-images`,
-  }).catch(async () => {
-    return await persistRemoteImageUrlsAsAssets(project.id, fallbackImages, 'scrape');
-  });
-
   const spec = await buildInitialProjectSpec({
-    companyName: title || 'Website',
+    companyName: companyName || 'Website',
     address: '',
     phone: '',
-    websiteUrl: scraped?.websiteUrl ?? url,
-    logoUrl: uploadedImages[0]?.url ?? scraped?.ogImage ?? '',
-    imageUrls: uploadedImages.map((a) => a.url),
+    websiteUrl,
+    logoUrl: logoUrl || imageSources[0] || '',
+    imageUrls: imageSources.slice(0, 6),
     sourceHint: url,
   });
+  spec.tracks.bottomBanner.accentColor = accentColor;
   projectSpecSchema.parse(spec);
   await assertProjectSpecMediaUrlsSafe(spec);
 
-  await prisma.project.update({
-    where: { id: project.id },
-    data: {
-      specJson: spec as any,
-    },
+  await updateProjectSpecAtomic({
+    projectId: project.id,
+    spec,
+    generationStatus: 'draft',
+  });
+  await setGenerationStatus(project.id, 'enriching');
+  await enrichmentQueue.add(`enrich:url:${project.id}`, {
+    projectId: project.id,
+    sourceType: 'url',
+    sourceValue: url,
+  });
+  console.info('[generation] draft:url', {
+    projectId: project.id,
+    domain,
+    elapsedMs: Date.now() - startedAt,
+    imageCount: spec.scenes.length,
   });
 
   const renderJobId = await createRenderJobAndQueue(project.id, 'preview');
@@ -83,8 +128,12 @@ export async function generateProjectFromBusiness(input: { query?: string; place
   spec?: ProjectSpec;
   candidates?: { name: string; address: string; placeId: string }[];
 }> {
-  const result = await resolveBusiness(
-    input.placeId ? { placeId: input.placeId } : { query: input.query ?? '' },
+  const result = await withTimeout(
+    resolveBusiness(
+      input.placeId ? { placeId: input.placeId } : { query: input.query ?? '' },
+    ),
+    4_000,
+    'Business resolver timed out',
   );
 
   if (result.candidates) {
@@ -104,34 +153,37 @@ export async function generateProjectFromBusiness(input: { query?: string; place
     },
   });
 
-  const downloaded = await downloadAndPersistImages({
-    projectId: project.id,
-    urls: result.resolved.photoUrls,
-    source: 'places',
-    prefix: `projects/${project.id}/places-photos`,
-    maxAssets: 4,
-    timeoutMs: 5_000,
-    retries: 1,
-    concurrency: 4,
-  }).catch(async () => {
-    const fallbacks = await getDeterministicPlaceholderImages(sourceValue, 10);
-    return await persistRemoteImageUrlsAsAssets(project.id, fallbacks, 'places');
-  });
+  const fallbackImages = await getDeterministicPlaceholderImages(sourceValue, 6);
+  let imageSources = selectBestImageCandidates(result.resolved.photoUrls ?? [], 6);
+  imageSources = await headCheckCandidatesWithinBudget(imageSources, 2_000);
 
   const spec = await buildInitialProjectSpec({
     companyName: result.resolved.companyName,
     address: result.resolved.address,
     phone: result.resolved.phone,
     websiteUrl: result.resolved.websiteUrl,
-    logoUrl: result.resolved.logoUrl ?? downloaded[0]?.url,
-    imageUrls: downloaded.map((d) => d.url),
+    logoUrl: result.resolved.logoUrl ?? imageSources[0] ?? '',
+    imageUrls: imageSources.length > 0 ? imageSources : fallbackImages,
     sourceHint: sourceValue,
   });
   projectSpecSchema.parse(spec);
   await assertProjectSpecMediaUrlsSafe(spec);
-  await prisma.project.update({
-    where: { id: project.id },
-    data: { specJson: spec as any },
+  await updateProjectSpecAtomic({
+    projectId: project.id,
+    spec,
+    generationStatus: 'draft',
+  });
+  await setGenerationStatus(project.id, 'enriching');
+  await enrichmentQueue.add(`enrich:business:${project.id}`, {
+    projectId: project.id,
+    sourceType: 'business',
+    sourceValue,
+  });
+  console.info('[generation] draft:business', {
+    projectId: project.id,
+    placeId: input.placeId ?? null,
+    query: input.query ?? null,
+    imageCount: spec.scenes.length,
   });
 
   const renderJobId = await createRenderJobAndQueue(project.id, 'preview');
@@ -155,6 +207,22 @@ export async function getProjectWithRelations(projectId: string) {
     throw new AppError(404, 'Project not found');
   }
   return project;
+}
+
+export async function getProjectGenerationStatus(projectId: string): Promise<{
+  generationStatus: 'draft' | 'enriching' | 'ready';
+  lastUpdatedAt: string;
+}> {
+  const project = await prisma.project.findUnique({
+    where: { id: projectId },
+    select: { id: true, updatedAt: true },
+  });
+  if (!project) throw new AppError(404, 'Project not found');
+  const status = await getGenerationStatus(projectId);
+  return {
+    generationStatus: status ?? 'ready',
+    lastUpdatedAt: project.updatedAt.toISOString(),
+  };
 }
 
 export async function updateProjectSpec(projectId: string, spec: ProjectSpec, enqueuePreview?: boolean) {
@@ -453,4 +521,15 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, message: string):
 function buildSafeVoiceFallback(companyName: string | undefined): string {
   const name = (companyName || 'our business').trim();
   return `Discover ${name}, where quality service and a premium customer experience come first. Our team helps you choose the right solution quickly and confidently. Choose ${name} for trusted expertise and real value.`;
+}
+
+function normalizeHexColor(input: string | undefined): string | undefined {
+  if (!input) return undefined;
+  const trimmed = input.trim();
+  const raw = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+  if (/^[0-9a-fA-F]{6}$/.test(raw)) return `#${raw.toUpperCase()}`;
+  if (/^[0-9a-fA-F]{3}$/.test(raw)) {
+    return `#${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}`.toUpperCase();
+  }
+  return undefined;
 }

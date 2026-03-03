@@ -1,10 +1,15 @@
 import { createRenderWorker } from './workers/render.worker.js';
+import { createEnrichmentWorker } from './workers/enrichment.worker.js';
 
 async function main() {
-  const worker = createRenderWorker();
+  const renderWorker = createRenderWorker();
+  const enrichmentWorker = createEnrichmentWorker();
 
   const shutdown = async () => {
-    await worker.close();
+    await Promise.all([
+      renderWorker.close(),
+      enrichmentWorker.close(),
+    ]);
     process.exit(0);
   };
 
@@ -12,7 +17,7 @@ async function main() {
   process.on('SIGTERM', shutdown);
 
   // eslint-disable-next-line no-console
-  console.log('Render worker started');
+  console.log('Render + enrichment workers started');
 }
 
 main().catch((error) => {

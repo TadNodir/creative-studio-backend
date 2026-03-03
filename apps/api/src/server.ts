@@ -50,7 +50,7 @@ export async function buildServer() {
 
   await fastify.register(helmet, {
     global: true,
-    contentSecurityPolicy: false, // API-only service
+    contentSecurityPolicy: false,
     crossOriginResourcePolicy: { policy: 'cross-origin' },
   });
 

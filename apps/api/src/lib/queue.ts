@@ -4,6 +4,7 @@ import { AppError } from './errors.js';
 import { redisConnection } from './redis.js';
 
 export const RENDER_QUEUE_NAME = 'render';
+export const ENRICHMENT_QUEUE_NAME = 'enrichment';
 
 export type RenderQueueJob = {
   projectId: string;
@@ -19,6 +20,25 @@ export const renderQueue = new Queue<RenderQueueJob>(RENDER_QUEUE_NAME, {
     attempts: 2,
     backoff: {
       type: 'exponential',
+      delay: 1000,
+    },
+  },
+});
+
+export type EnrichmentQueueJob = {
+  projectId: string;
+  sourceType: 'url' | 'business';
+  sourceValue: string;
+};
+
+export const enrichmentQueue = new Queue<EnrichmentQueueJob>(ENRICHMENT_QUEUE_NAME, {
+  connection: redisConnection,
+  defaultJobOptions: {
+    removeOnComplete: 200,
+    removeOnFail: 300,
+    attempts: 1,
+    backoff: {
+      type: 'fixed',
       delay: 1000,
     },
   },
