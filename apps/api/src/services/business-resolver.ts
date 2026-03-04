@@ -148,13 +148,22 @@ async function googlePlaceDetails(apiKey: string, placeId: string): Promise<Reso
   const result = json.result ?? {};
   const types = Array.isArray(result.types) ? (result.types as string[]) : [];
   const photos = Array.isArray(result.photos) ? result.photos : [];
-  const photoUrls = photos.slice(0, 12).map((photo: any) => {
+  let photoUrls = photos
+    .slice(0, 12)
+    .map((photo: any) => photo?.photo_reference as string | undefined)
+    .filter((ref: string | undefined): ref is string => Boolean(ref))
+    .map((photoReference: string) => {
     const u = new URL('https://maps.googleapis.com/maps/api/place/photo');
     u.searchParams.set('maxwidth', '1600');
-    u.searchParams.set('photo_reference', photo.photo_reference);
+      u.searchParams.set('photo_reference', photoReference);
     u.searchParams.set('key', apiKey);
     return u.toString();
   });
+
+  // Fallback to Places API v1 photo media URLs when legacy details has no photos.
+  if (photoUrls.length === 0) {
+    photoUrls = await googlePlacePhotosV1(apiKey, placeId).catch(() => []);
+  }
 
   const fallbackPhotos = photoUrls.length > 0 ? photoUrls : await getDeterministicPlaceholderImages(placeId, 8);
   return {
@@ -169,6 +178,31 @@ async function googlePlaceDetails(apiKey: string, placeId: string): Promise<Reso
       `${result.name ?? 'This business'} is focused on delivering a premium customer experience.`,
     services: mapServicesFromTypes(types),
   };
+}
+
+async function googlePlacePhotosV1(apiKey: string, placeId: string): Promise<string[]> {
+  const detailsUrl = `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}`;
+  const res = await fetchWithRetry(detailsUrl, {
+    timeoutMs: 10_000,
+    retries: 1,
+    headers: {
+      'X-Goog-Api-Key': apiKey,
+      'X-Goog-FieldMask': 'photos',
+    },
+  });
+  if (!res.ok) return [];
+  const json = (await res.json()) as any;
+  const photos = Array.isArray(json?.photos) ? json.photos : [];
+  return photos
+    .slice(0, 12)
+    .map((photo: any) => photo?.name as string | undefined)
+    .filter((name: string | undefined): name is string => Boolean(name))
+    .map((name: string) => {
+      const mediaUrl = new URL(`https://places.googleapis.com/v1/${name}/media`);
+      mediaUrl.searchParams.set('maxWidthPx', '1600');
+      mediaUrl.searchParams.set('key', apiKey);
+      return mediaUrl.toString();
+    });
 }
 
 function mapPlaceType(primaryType: string | undefined): string {
