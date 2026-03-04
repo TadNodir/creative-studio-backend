@@ -36,10 +36,16 @@ export function createRenderWorker() {
         if (!project) throw new Error(`Project ${projectId} not found`);
 
         const parsedSpec = projectSpecSchema.parse(project.specJson);
-        const spec = await ensureVoiceForFinalRender(projectId, parsedSpec, kind);
+        const spec = await ensureVoiceForRender(projectId, parsedSpec, kind);
         await assertProjectSpecMediaUrlsSafe(spec);
         // eslint-disable-next-line no-console
-        console.log('[worker] render:start', { renderJobId, kind, timeoutSec: getEnv().RENDER_JOB_TIMEOUT_SEC });
+        console.log('[worker] render:start', {
+          renderJobId,
+          kind,
+          timeoutSec: getEnv().RENDER_JOB_TIMEOUT_SEC,
+          voiceEnabled: spec.tracks.voice.enabled,
+          hasVoiceAssetUrl: Boolean(spec.tracks.voice.ttsAssetUrl),
+        });
 
         const rendered = await withTimeout(
           renderProjectSpecToMp4({ spec, kind }),
@@ -117,17 +123,28 @@ export function createRenderWorker() {
   return worker;
 }
 
-async function ensureVoiceForFinalRender(
+async function ensureVoiceForRender(
   projectId: string,
   spec: ProjectSpec,
   kind: 'preview' | 'final',
 ): Promise<ProjectSpec> {
-  if (kind !== 'final') return spec;
   if (!spec.tracks.voice.enabled) return spec;
   if (spec.tracks.voice.ttsAssetUrl) return spec;
 
+  const waitedSpec = await waitForBackgroundVoiceAsset(projectId, kind === 'final' ? 8_000 : 3_000);
+  if (waitedSpec?.tracks.voice.ttsAssetUrl) {
+    // eslint-disable-next-line no-console
+    console.log('[worker] voice:waited-background-ready', { projectId, kind });
+    return waitedSpec;
+  }
+
   const scriptText = spec.tracks.voice.scriptText?.trim();
-  if (!scriptText) return spec;
+  if (!scriptText) {
+    if (kind === 'final') {
+      throw new Error('Voice is enabled but scriptText is empty for final export');
+    }
+    return spec;
+  }
 
   const latestVoiceAsset = await prisma.asset.findFirst({
     where: {
@@ -155,10 +172,19 @@ async function ensureVoiceForFinalRender(
       where: { id: projectId },
       data: { specJson: updatedSpec as any },
     });
+    // eslint-disable-next-line no-console
+    console.log('[worker] voice:reused-existing-asset', { projectId, kind });
     return updatedSpec;
   }
 
-  if (!hasElevenLabsConfig()) return spec;
+  if (!hasElevenLabsConfig()) {
+    if (kind === 'final') {
+      throw new Error(
+        'Voice is enabled but no TTS asset exists and ElevenLabs is not configured in worker environment',
+      );
+    }
+    return spec;
+  }
 
   try {
     const tts = await withTimeout(
@@ -199,16 +225,40 @@ async function ensureVoiceForFinalRender(
       where: { id: projectId },
       data: { specJson: updatedSpec as any },
     });
+    // eslint-disable-next-line no-console
+    console.log('[worker] voice:generated-for-render', { projectId, kind, r2Key });
 
     return updatedSpec;
   } catch (error) {
+    const message = error instanceof Error ? error.message : 'unknown';
+    if (kind === 'final') {
+      throw new Error(`Final export requires voice, but TTS generation failed: ${message}`);
+    }
     // eslint-disable-next-line no-console
-    console.warn('[worker] final voice synthesis skipped', {
-      projectId,
-      error: error instanceof Error ? error.message : 'unknown',
-    });
+    console.warn('[worker] preview voice synthesis skipped', { projectId, error: message });
     return spec;
   }
+}
+
+async function waitForBackgroundVoiceAsset(projectId: string, timeoutMs: number): Promise<ProjectSpec | null> {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    const project = await prisma.project.findUnique({
+      where: { id: projectId },
+      select: { specJson: true },
+    });
+    if (!project) return null;
+    const parsed = projectSpecSchema.safeParse(project.specJson);
+    if (parsed.success && parsed.data.tracks.voice.ttsAssetUrl) {
+      return parsed.data;
+    }
+    await sleep(700);
+  }
+  return null;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {

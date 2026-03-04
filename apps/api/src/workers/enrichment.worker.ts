@@ -17,13 +17,6 @@ import {
   setGenerationStatus,
   updateProjectSpecAtomic,
 } from '../services/fast-generation.js';
-import {
-  generateMarketingScriptWithOpenAi,
-  hasElevenLabsConfig,
-  hasOpenAiConfig,
-  synthesizeVoiceWithElevenLabs,
-} from '../services/ai-voice.js';
-import { uploadBufferToR2 } from '../lib/r2.js';
 
 export function createEnrichmentWorker() {
   const worker = new Worker<EnrichmentQueueJob>(
@@ -123,51 +116,6 @@ export function createEnrichmentWorker() {
       if (accentColor && /^#?[0-9a-fA-F]{6}$/.test(accentColor.replace('#', ''))) {
         const normalized = accentColor.startsWith('#') ? accentColor : `#${accentColor}`;
         spec.tracks.bottomBanner.accentColor = normalized;
-      }
-
-      if (hasOpenAiConfig()) {
-        try {
-          const improved = await generateMarketingScriptWithOpenAi({
-            companyName: spec.tracks.bottomBanner.companyName || spec.tracks.endScreen.companyName,
-            address: '',
-            phone: '',
-            websiteUrl: spec.tracks.bottomBanner.websiteUrl || spec.tracks.endScreen.websiteUrl,
-            businessType: 'Local Business',
-            businessDescription: 'Local business with a focus on premium customer experience',
-            services: ['Professional services', 'Customer support', 'Tailored solutions'],
-            durationSec: spec.format.durationSec,
-          });
-          if (improved?.trim()) {
-            spec.tracks.voice.scriptText = improved.trim();
-          }
-        } catch {
-          // optional enrichment
-        }
-      }
-
-      if (hasElevenLabsConfig() && spec.tracks.voice.scriptText?.trim()) {
-        try {
-          const tts = await synthesizeVoiceWithElevenLabs({
-            text: spec.tracks.voice.scriptText,
-            voiceIdHint: spec.tracks.voice.voiceId,
-          });
-          const r2Key = `projects/${projectId}/tts/enriched-${Date.now()}.mp3`;
-          const url = await uploadBufferToR2(tts.buffer, r2Key, tts.mimeType || 'audio/mpeg');
-          const asset = await prisma.asset.create({
-            data: {
-              projectId,
-              type: 'voice',
-              source: 'tts',
-              originalUrl: null,
-              r2Key,
-              mimeType: tts.mimeType || 'audio/mpeg',
-            },
-          });
-          spec.tracks.voice.ttsAssetUrl = url;
-          void asset;
-        } catch {
-          // optional enrichment
-        }
       }
 
         await updateProjectSpecAtomic({

@@ -6,7 +6,7 @@ import { prisma } from '../lib/prisma.js';
 import { downloadUrlToR2, uploadBufferToR2 } from '../lib/r2.js';
 import { getEnv } from '../env.js';
 import { guessMimeTypeFromUrl, redactUrlSecrets } from '../lib/http.js';
-import { assertRenderQueueCapacity, enrichmentQueue, renderQueue } from '../lib/queue.js';
+import { assertRenderQueueCapacity, enrichmentQueue, renderQueue, voiceQueue } from '../lib/queue.js';
 import { resolveBusiness } from './business-resolver.js';
 import { getDeterministicPlaceholderImages } from './placeholders.js';
 import { buildInitialProjectSpec } from './spec-builder.js';
@@ -107,6 +107,7 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     sourceType: 'url',
     sourceValue: url,
   });
+  await voiceQueue.add(`voice:${project.id}`, { projectId: project.id }, { jobId: `voice-${project.id}` });
   console.info('[generation] draft:url', {
     projectId: project.id,
     domain,
@@ -179,6 +180,7 @@ export async function generateProjectFromBusiness(input: { query?: string; place
     sourceType: 'business',
     sourceValue,
   });
+  await voiceQueue.add(`voice:${project.id}`, { projectId: project.id }, { jobId: `voice-${project.id}` });
   console.info('[generation] draft:business', {
     projectId: project.id,
     placeId: input.placeId ?? null,

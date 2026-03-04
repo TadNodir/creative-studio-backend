@@ -5,6 +5,7 @@ import { redisConnection } from './redis.js';
 
 export const RENDER_QUEUE_NAME = 'render';
 export const ENRICHMENT_QUEUE_NAME = 'enrichment';
+export const VOICE_QUEUE_NAME = 'voice';
 
 export type RenderQueueJob = {
   projectId: string;
@@ -40,6 +41,23 @@ export const enrichmentQueue = new Queue<EnrichmentQueueJob>(ENRICHMENT_QUEUE_NA
     backoff: {
       type: 'fixed',
       delay: 1000,
+    },
+  },
+});
+
+export type VoiceQueueJob = {
+  projectId: string;
+};
+
+export const voiceQueue = new Queue<VoiceQueueJob>(VOICE_QUEUE_NAME, {
+  connection: redisConnection,
+  defaultJobOptions: {
+    removeOnComplete: 300,
+    removeOnFail: 500,
+    attempts: 2,
+    backoff: {
+      type: 'exponential',
+      delay: 1500,
     },
   },
 });
