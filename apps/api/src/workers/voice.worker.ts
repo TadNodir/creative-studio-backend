@@ -6,7 +6,7 @@ import { prisma } from '../lib/prisma.js';
 import { VOICE_QUEUE_NAME, type VoiceQueueJob } from '../lib/queue.js';
 import { uploadBufferToR2 } from '../lib/r2.js';
 import {
-  generateMarketingScriptWithOpenAi,
+  generateMarketingScriptWithOpenAiStrict,
   hasElevenLabsConfig,
   hasOpenAiConfig,
   synthesizeVoiceWithElevenLabs,
@@ -39,37 +39,25 @@ export function createVoiceWorker() {
         return;
       }
 
-      let scriptText = spec.tracks.voice.scriptText?.trim() || '';
-      if (!scriptText && hasOpenAiConfig()) {
-        scriptText = await withTimeout(
-          generateMarketingScriptWithOpenAi({
-            companyName: spec.tracks.bottomBanner.companyName || spec.tracks.endScreen.companyName,
-            address: spec.tracks.bottomBanner.address || spec.tracks.endScreen.address,
-            phone: spec.tracks.bottomBanner.phone || spec.tracks.endScreen.phone,
-            websiteUrl: spec.tracks.bottomBanner.websiteUrl || spec.tracks.endScreen.websiteUrl,
-            durationSec: spec.format.durationSec,
-          }),
-          7_000,
-          'Voice worker script generation timed out',
-        );
+      if (!hasOpenAiConfig()) {
+        throw new Error('OPENAI_API_KEY is required for strict voice generation');
       }
 
-      if (!scriptText) {
-        // eslint-disable-next-line no-console
-        console.warn('[voice-worker] no script text available', { projectId });
-        return;
-      }
+      const scriptText = await withTimeout(
+        generateMarketingScriptWithOpenAiStrict({
+          companyName: spec.tracks.bottomBanner.companyName || spec.tracks.endScreen.companyName,
+          address: spec.tracks.bottomBanner.address || spec.tracks.endScreen.address,
+          phone: spec.tracks.bottomBanner.phone || spec.tracks.endScreen.phone,
+          websiteUrl: spec.tracks.bottomBanner.websiteUrl || spec.tracks.endScreen.websiteUrl,
+          durationSec: spec.format.durationSec,
+        }),
+        7_000,
+        'Voice worker script generation timed out',
+      );
 
       spec.tracks.voice.scriptText = scriptText;
       if (!hasElevenLabsConfig()) {
-        await assertProjectSpecMediaUrlsSafe(spec);
-        await prisma.project.update({
-          where: { id: projectId },
-          data: { specJson: spec as any },
-        });
-        // eslint-disable-next-line no-console
-        console.warn('[voice-worker] elevenlabs not configured, script updated only', { projectId });
-        return;
+        throw new Error('ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID are required for strict voice generation');
       }
 
       const tts = await withTimeout(

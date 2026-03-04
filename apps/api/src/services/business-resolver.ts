@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { fetchWithRetry } from '../lib/http.js';
 import { getEnv } from '../env.js';
 import { getDeterministicPlaceholderImages } from './placeholders.js';
+import { scrapeWebsiteMetadata } from './scraper.js';
 
 export type BusinessCandidate = {
   name: string;
@@ -164,6 +165,9 @@ async function googlePlaceDetails(apiKey: string, placeId: string): Promise<Reso
   if (photoUrls.length === 0) {
     photoUrls = await googlePlacePhotosV1(apiKey, placeId).catch(() => []);
   }
+  if (photoUrls.length === 0 && typeof result.website === 'string' && result.website.trim()) {
+    photoUrls = await scrapeWebsiteImageCandidates(result.website.trim()).catch(() => []);
+  }
 
   const fallbackPhotos = photoUrls.length > 0 ? photoUrls : await getDeterministicPlaceholderImages(placeId, 8);
   return {
@@ -178,6 +182,29 @@ async function googlePlaceDetails(apiKey: string, placeId: string): Promise<Reso
       `${result.name ?? 'This business'} is focused on delivering a premium customer experience.`,
     services: mapServicesFromTypes(types),
   };
+}
+
+async function scrapeWebsiteImageCandidates(websiteUrl: string): Promise<string[]> {
+  const scraped = await withTimeout(
+    scrapeWebsiteMetadata(websiteUrl),
+    4_000,
+    'Website scrape timeout',
+  );
+  return (scraped.imageCandidates ?? []).slice(0, 12);
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function googlePlacePhotosV1(apiKey: string, placeId: string): Promise<string[]> {

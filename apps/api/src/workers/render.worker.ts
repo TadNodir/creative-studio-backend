@@ -138,6 +138,10 @@ async function ensureVoiceForRender(
     return waitedSpec;
   }
 
+  if (kind === 'preview') {
+    return spec;
+  }
+
   const scriptText = spec.tracks.voice.scriptText?.trim();
   if (!scriptText) {
     if (kind === 'final') {

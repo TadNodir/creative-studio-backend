@@ -28,6 +28,17 @@ export function hasElevenLabsConfig() {
 }
 
 export async function generateMarketingScriptWithOpenAi(seed: ScriptSeed): Promise<string> {
+  return generateMarketingScriptWithOpenAiInternal(seed, { allowFallback: true });
+}
+
+export async function generateMarketingScriptWithOpenAiStrict(seed: ScriptSeed): Promise<string> {
+  return generateMarketingScriptWithOpenAiInternal(seed, { allowFallback: false });
+}
+
+async function generateMarketingScriptWithOpenAiInternal(
+  seed: ScriptSeed,
+  options: { allowFallback: boolean },
+): Promise<string> {
   const env = getEnv();
   const apiKey = env.OPENAI_API_KEY?.trim();
   if (!apiKey) {
@@ -94,6 +105,9 @@ export async function generateMarketingScriptWithOpenAi(seed: ScriptSeed): Promi
     }
   }
 
+  if (!options.allowFallback) {
+    throw new Error('OpenAI returned empty script');
+  }
   return buildFallbackAdScript(seed);
 }
 

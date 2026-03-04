@@ -214,16 +214,27 @@ export async function getProjectWithRelations(projectId: string) {
 export async function getProjectGenerationStatus(projectId: string): Promise<{
   generationStatus: 'draft' | 'enriching' | 'ready';
   lastUpdatedAt: string;
+  voiceReady: boolean;
+  imagesReady: boolean;
 }> {
   const project = await prisma.project.findUnique({
     where: { id: projectId },
-    select: { id: true, updatedAt: true },
+    select: { id: true, updatedAt: true, specJson: true },
   });
   if (!project) throw new AppError(404, 'Project not found');
   const status = await getGenerationStatus(projectId);
+  const parsed = projectSpecSchema.safeParse(project.specJson);
+  const voiceReady = parsed.success
+    ? !parsed.data.tracks.voice.enabled || Boolean(parsed.data.tracks.voice.ttsAssetUrl)
+    : false;
+  const imagesReady = parsed.success
+    ? parsed.data.scenes.length > 0 && parsed.data.scenes.every((scene) => !isPlaceholderSceneUrl(scene.imageUrl))
+    : false;
   return {
     generationStatus: status ?? 'ready',
     lastUpdatedAt: project.updatedAt.toISOString(),
+    voiceReady,
+    imagesReady,
   };
 }
 
@@ -534,4 +545,9 @@ function normalizeHexColor(input: string | undefined): string | undefined {
     return `#${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}`.toUpperCase();
   }
   return undefined;
+}
+
+function isPlaceholderSceneUrl(url: string): boolean {
+  if (!url) return true;
+  return url.includes('/seed/placeholders/') || url.toLowerCase().includes('vibe%20studio%20placeholder');
 }
