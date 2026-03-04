@@ -1,12 +1,15 @@
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { Worker } from 'bullmq';
 import { projectSpecSchema } from '../../../../packages/shared/validators/projectSpec.zod.js';
+import type { ProjectSpec } from '../../../../packages/shared/types/projectSpec.js';
 import { getEnv } from '../env.js';
 import { makeRedisConnection } from '../lib/redis.js';
 import { RENDER_QUEUE_NAME, type RenderQueueJob } from '../lib/queue.js';
 import { prisma } from '../lib/prisma.js';
 import { mimeTypeToExt, uploadBufferToR2 } from '../lib/r2.js';
+import { hasElevenLabsConfig, synthesizeVoiceWithElevenLabs } from '../services/ai-voice.js';
 import { ensureStockPlaceholders } from '../services/placeholders.js';
 import { renderProjectSpecToMp4 } from '../services/remotion-renderer.js';
 import { assertProjectSpecMediaUrlsSafe } from '../services/spec-security.js';
@@ -32,7 +35,8 @@ export function createRenderWorker() {
         });
         if (!project) throw new Error(`Project ${projectId} not found`);
 
-        const spec = projectSpecSchema.parse(project.specJson);
+        const parsedSpec = projectSpecSchema.parse(project.specJson);
+        const spec = await ensureVoiceForFinalRender(projectId, parsedSpec, kind);
         await assertProjectSpecMediaUrlsSafe(spec);
         // eslint-disable-next-line no-console
         console.log('[worker] render:start', { renderJobId, kind, timeoutSec: getEnv().RENDER_JOB_TIMEOUT_SEC });
@@ -111,6 +115,100 @@ export function createRenderWorker() {
   });
 
   return worker;
+}
+
+async function ensureVoiceForFinalRender(
+  projectId: string,
+  spec: ProjectSpec,
+  kind: 'preview' | 'final',
+): Promise<ProjectSpec> {
+  if (kind !== 'final') return spec;
+  if (!spec.tracks.voice.enabled) return spec;
+  if (spec.tracks.voice.ttsAssetUrl) return spec;
+
+  const scriptText = spec.tracks.voice.scriptText?.trim();
+  if (!scriptText) return spec;
+
+  const latestVoiceAsset = await prisma.asset.findFirst({
+    where: {
+      projectId,
+      type: 'voice',
+      source: 'tts',
+    },
+    orderBy: { createdAt: 'desc' },
+    select: { id: true, r2Key: true },
+  });
+
+  if (latestVoiceAsset?.r2Key) {
+    const ttsAssetUrl = `${getEnv().R2_PUBLIC_BASE_URL.replace(/\/$/, '')}/${latestVoiceAsset.r2Key}`;
+    const updatedSpec: ProjectSpec = {
+      ...spec,
+      tracks: {
+        ...spec.tracks,
+        voice: {
+          ...spec.tracks.voice,
+          ttsAssetUrl,
+        },
+      },
+    };
+    await prisma.project.update({
+      where: { id: projectId },
+      data: { specJson: updatedSpec as any },
+    });
+    return updatedSpec;
+  }
+
+  if (!hasElevenLabsConfig()) return spec;
+
+  try {
+    const tts = await withTimeout(
+      synthesizeVoiceWithElevenLabs({
+        text: scriptText,
+        voiceIdHint: spec.tracks.voice.voiceId,
+      }),
+      10_000,
+      'Final render voice synthesis timed out',
+    );
+
+    const r2Key = `projects/${projectId}/tts/final-${Date.now()}-${randomUUID()}.mp3`;
+    const ttsAssetUrl = await uploadBufferToR2(tts.buffer, r2Key, tts.mimeType || 'audio/mpeg');
+
+    await prisma.asset.create({
+      data: {
+        projectId,
+        type: 'voice',
+        source: 'tts',
+        originalUrl: null,
+        r2Key,
+        mimeType: tts.mimeType || 'audio/mpeg',
+      },
+    });
+
+    const updatedSpec: ProjectSpec = {
+      ...spec,
+      tracks: {
+        ...spec.tracks,
+        voice: {
+          ...spec.tracks.voice,
+          ttsAssetUrl,
+        },
+      },
+    };
+
+    await prisma.project.update({
+      where: { id: projectId },
+      data: { specJson: updatedSpec as any },
+    });
+
+    return updatedSpec;
+  } catch (error) {
+    // eslint-disable-next-line no-console
+    console.warn('[worker] final voice synthesis skipped', {
+      projectId,
+      error: error instanceof Error ? error.message : 'unknown',
+    });
+    return spec;
+  }
 }
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
