@@ -217,6 +217,10 @@ export function extractOgAndJsonLd(html: string, baseUrl: string): ParsedMetadat
     const width = parseMaybeInt($(el).attr('width'));
     const height = parseMaybeInt($(el).attr('height'));
     imgCandidates.push(scoreImageCandidate({ url: abs, source: 'img', width, height }));
+    const srcset = $(el).attr('srcset') || $(el).attr('data-srcset');
+    for (const srcsetUrl of parseSrcsetUrls(srcset, base)) {
+      imgCandidates.push(scoreImageCandidate({ url: srcsetUrl, source: 'img' }));
+    }
   });
 
   for (const rawUrl of extractInlineImageUrls(html, base)) {
@@ -531,7 +535,7 @@ function scoreImageUrl(url: string): number {
   let score = 0;
   if (/\b(hero|cover|header|banner)\b/i.test(url)) score += 15;
   if (/\b(large|xl|1920|1080|1200|1600)\b/i.test(url)) score += 10;
-  if (/\.(jpg|jpeg|png|webp)(\?|$)/i.test(url)) score += 6;
+  if (/\.(jpg|jpeg|png|webp|avif|jfif)(\?|$)/i.test(url)) score += 6;
   if (/sprite|thumb|small|icon|logo|avatar/i.test(url)) score -= 10;
   return score;
 }
@@ -763,8 +767,8 @@ function shouldRejectImageCandidate(candidate: ScoredImageCandidate): boolean {
 function extractInlineImageUrls(html: string, base: URL): string[] {
   const found = new Set<string>();
   const patterns = [
-    /https?:\/\/[^\s"'()<>]+?\.(?:jpe?g|png|webp)(?:\?[^\s"'()<>]*)?/gi,
-    /\/[^\s"'()<>]+?\.(?:jpe?g|png|webp)(?:\?[^\s"'()<>]*)?/gi,
+    /https?:\/\/[^\s"'()<>]+?\.(?:jpe?g|png|webp|avif|jfif)(?:\?[^\s"'()<>]*)?/gi,
+    /\/[^\s"'()<>]+?\.(?:jpe?g|png|webp|avif|jfif)(?:\?[^\s"'()<>]*)?/gi,
   ];
   for (const pattern of patterns) {
     let match: RegExpExecArray | null;
@@ -777,6 +781,19 @@ function extractInlineImageUrls(html: string, base: URL): string[] {
     }
   }
   return [...found];
+}
+
+function parseSrcsetUrls(srcset: string | undefined, base: URL): string[] {
+  if (!srcset) return [];
+  const found: string[] = [];
+  for (const part of srcset.split(',')) {
+    const candidate = part.trim().split(/\s+/)[0];
+    if (!candidate) continue;
+    const abs = absolutizeUrl(candidate, base);
+    if (!abs || !/^https?:\/\//i.test(abs)) continue;
+    found.push(abs);
+  }
+  return found;
 }
 
 function normalizeImageUrlForDedup(url: string): string | null {

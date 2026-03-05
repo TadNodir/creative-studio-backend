@@ -77,7 +77,24 @@ export const projectRoutes: FastifyPluginAsync = async (fastify) => {
     try {
       result = await preflightUrl(body.url);
     } catch (error) {
-      throw new AppError(400, error instanceof Error ? error.message : 'URL preflight failed');
+      const message = error instanceof Error ? error.message : 'URL preflight failed';
+      const lower = message.toLowerCase();
+      if (
+        lower.includes('only http(s)') ||
+        lower.includes('private') ||
+        lower.includes('localhost') ||
+        lower.includes('reserved') ||
+        lower.includes('credentials')
+      ) {
+        throw new AppError(400, message);
+      }
+      result = {
+        normalizedUrl: body.url,
+        reachable: false,
+        statusCode: 0,
+        contentType: '',
+        finalUrl: body.url,
+      };
     }
     return reply.send(result);
   });

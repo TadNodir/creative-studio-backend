@@ -53,8 +53,9 @@ export function createEnrichmentWorker() {
             candidates = selectBestImageCandidatesDetailed(
               [...(cached.scoredCandidates ?? []), ...cached.candidateImages, ...candidates],
               16,
-            );
-          } else {
+            ).filter((c) => !isPlaceholderImageUrl(c.url));
+          }
+          if (!cached || candidates.length < 4) {
             const { html, finalUrl } = await fetchHtmlWithBudget(sourceValue, 2_000);
             const parsed = extractOgAndJsonLd(html, finalUrl);
             candidates = selectBestImageCandidatesDetailed(
@@ -69,7 +70,24 @@ export function createEnrichmentWorker() {
               [...candidates, ...searchFallback],
               16,
             ).filter((c) => !isPlaceholderImageUrl(c.url));
-            await setCachedDomainMetadata(domain, parsed);
+            if (candidates.length < 4) {
+              try {
+                const business = await resolveBusiness({
+                  query: `${parsed.businessName || parsed.title || domain} ${domain}`.trim(),
+                });
+                if (business.resolved?.photoUrls?.length) {
+                  candidates = selectBestImageCandidatesDetailed(
+                    [...candidates, ...business.resolved.photoUrls],
+                    16,
+                  ).filter((c) => !isPlaceholderImageUrl(c.url));
+                }
+              } catch {
+                // best effort
+              }
+            }
+            if (candidates.length >= 4) {
+              await setCachedDomainMetadata(domain, parsed);
+            }
             await setCachedBrandKit(domain, {
               logoUrl: parsed.logoCandidates?.[0] || parsed.ogImage,
               accentColor: parsed.themeColor,
@@ -94,7 +112,7 @@ export function createEnrichmentWorker() {
             candidates = selectBestImageCandidatesDetailed(
               [...business.resolved.photoUrls, ...candidates],
               16,
-            );
+            ).filter((c) => !isPlaceholderImageUrl(c.url));
           }
         } catch {
           // best effort
