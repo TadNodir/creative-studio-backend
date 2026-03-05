@@ -39,10 +39,35 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
   const startedAt = Date.now();
   const requestBudgetMs = 11_000;
   let preflight: Awaited<ReturnType<typeof preflightUrl>>;
+  const normalizedInputUrl = /^https?:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`;
   try {
     preflight = await preflightUrl(url);
   } catch (error) {
-    throw new AppError(400, error instanceof Error ? error.message : 'URL preflight failed');
+    const message = error instanceof Error ? error.message : 'URL preflight failed';
+    const lower = message.toLowerCase();
+    // Keep security and clearly invalid URL checks strict.
+    if (
+      lower.includes('only http(s)') ||
+      lower.includes('unsupported content type') ||
+      lower.includes('private') ||
+      lower.includes('localhost') ||
+      lower.includes('reserved') ||
+      lower.includes('credentials')
+    ) {
+      throw new AppError(400, message);
+    }
+    // Soft-fail preflight for transient upstream/bot blocks and continue fast draft generation.
+    preflight = {
+      normalizedUrl: normalizedInputUrl,
+      reachable: false,
+      statusCode: 0,
+      contentType: '',
+      finalUrl: normalizedInputUrl,
+    };
+    console.warn('[generation] preflight soft-failed, continuing', {
+      url: normalizedInputUrl,
+      message,
+    });
   }
   const domain = extractDomain(preflight.finalUrl);
   const fallbackImages = await getDeterministicPlaceholderImages(url, 6);
