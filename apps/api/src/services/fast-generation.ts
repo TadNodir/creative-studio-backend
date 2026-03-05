@@ -46,6 +46,11 @@ export type DownloadedAsset = {
   height?: number;
 };
 
+export function isPlaceholderImageUrl(url: string): boolean {
+  const value = String(url || '').toLowerCase();
+  return value.includes('/seed/placeholders/') || value.includes('vibe studio placeholder');
+}
+
 type Fetcher = (url: string, opts?: { timeoutMs?: number; retries?: number; headers?: Record<string, string> }) => Promise<Response>;
 
 const DOMAIN_CACHE_TTL_SEC = 24 * 60 * 60;
@@ -213,6 +218,10 @@ export function extractOgAndJsonLd(html: string, baseUrl: string): ParsedMetadat
     const height = parseMaybeInt($(el).attr('height'));
     imgCandidates.push(scoreImageCandidate({ url: abs, source: 'img', width, height }));
   });
+
+  for (const rawUrl of extractInlineImageUrls(html, base)) {
+    imgCandidates.push(scoreImageCandidate({ url: rawUrl, source: 'img' }));
+  }
 
   const scoredCandidates = selectBestImageCandidatesDetailed(imgCandidates, 24);
 
@@ -742,12 +751,32 @@ function scoreImageCandidate(candidate: {
 function shouldRejectImageCandidate(candidate: ScoredImageCandidate): boolean {
   const url = candidate.url.toLowerCase();
   if (!/^https?:\/\//i.test(url)) return true;
+  if (isPlaceholderImageUrl(url)) return true;
   if (url.startsWith('data:')) return true;
   if (/\.(svg|gif)(\?|$)/i.test(url)) return true;
   if (/(sprite|tracking|pixel|spacer|favicon|avatar)/i.test(url)) return true;
   const area = (candidate.width ?? 0) * (candidate.height ?? 0);
   if (area > 0 && area < 60_000) return true;
   return false;
+}
+
+function extractInlineImageUrls(html: string, base: URL): string[] {
+  const found = new Set<string>();
+  const patterns = [
+    /https?:\/\/[^\s"'()<>]+?\.(?:jpe?g|png|webp)(?:\?[^\s"'()<>]*)?/gi,
+    /\/[^\s"'()<>]+?\.(?:jpe?g|png|webp)(?:\?[^\s"'()<>]*)?/gi,
+  ];
+  for (const pattern of patterns) {
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(html)) !== null) {
+      const candidate = match[0];
+      const abs = absolutizeUrl(candidate, base);
+      if (abs && /^https?:\/\//i.test(abs)) {
+        found.add(abs);
+      }
+    }
+  }
+  return [...found];
 }
 
 function normalizeImageUrlForDedup(url: string): string | null {

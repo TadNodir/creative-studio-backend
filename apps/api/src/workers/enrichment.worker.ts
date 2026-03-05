@@ -12,6 +12,7 @@ import {
   getCachedBrandKit,
   getCachedDomainMetadata,
   getSearchFallbackCandidates,
+  isPlaceholderImageUrl,
   selectBestImageCandidatesDetailed,
   setCachedBrandKit,
   setCachedDomainMetadata,
@@ -39,7 +40,7 @@ export function createEnrichmentWorker() {
       let candidates = selectBestImageCandidatesDetailed(
         spec.scenes.map((s) => s.imageUrl).filter(Boolean),
         16,
-      );
+      ).filter((c) => !isPlaceholderImageUrl(c.url));
       let brandLogo = spec.tracks.bottomBanner.logoUrl;
       let accentColor = spec.tracks.bottomBanner.accentColor;
 
@@ -60,16 +61,14 @@ export function createEnrichmentWorker() {
               [...parsed.scoredCandidates, ...candidates],
               16,
             );
-            if (candidates.length < 4) {
-              const searchFallback = await getSearchFallbackCandidates({
-                query: parsed.businessName || parsed.title || domain,
-                domain,
-              });
-              candidates = selectBestImageCandidatesDetailed(
-                [...candidates, ...searchFallback],
-                16,
-              );
-            }
+            const searchFallback = await getSearchFallbackCandidates({
+              query: parsed.businessName || parsed.title || domain,
+              domain,
+            });
+            candidates = selectBestImageCandidatesDetailed(
+              [...candidates, ...searchFallback],
+              16,
+            ).filter((c) => !isPlaceholderImageUrl(c.url));
             await setCachedDomainMetadata(domain, parsed);
             await setCachedBrandKit(domain, {
               logoUrl: parsed.logoCandidates?.[0] || parsed.ogImage,
