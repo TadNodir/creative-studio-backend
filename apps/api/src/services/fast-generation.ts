@@ -91,24 +91,49 @@ export async function preflightUrl(inputUrl: string): Promise<{
     accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
     'user-agent': 'Mozilla/5.0 (compatible; VibeStudioBot/1.0)',
   };
-  let response = await fetchWithRetry(normalizedUrl, {
-    method: 'HEAD',
-    timeoutMs: 2_000,
-    retries: 0,
-    maxRedirects: 3,
-    headers: commonHeaders,
-  }).catch(async () => {
-    return fetchWithRetry(normalizedUrl, {
-      method: 'GET',
+  let response: Response;
+  try {
+    response = await fetchWithRetry(normalizedUrl, {
+      method: 'HEAD',
       timeoutMs: 2_000,
       retries: 0,
       maxRedirects: 3,
-      headers: {
-        ...commonHeaders,
-        range: 'bytes=0-2048',
-      },
+      headers: commonHeaders,
+    }).catch(async () => {
+      return fetchWithRetry(normalizedUrl, {
+        method: 'GET',
+        timeoutMs: 2_000,
+        retries: 0,
+        maxRedirects: 3,
+        headers: {
+          ...commonHeaders,
+          range: 'bytes=0-2048',
+        },
+      });
     });
-  });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const statusMatch = /HTTP\s+(\d{3})/i.exec(message);
+    if (statusMatch) {
+      return {
+        normalizedUrl,
+        reachable: false,
+        statusCode: Number(statusMatch[1]),
+        contentType: '',
+        finalUrl: normalizedUrl,
+      };
+    }
+    if (/(timeout|econnreset|enotfound|eai_again|socket hang up)/i.test(message)) {
+      return {
+        normalizedUrl,
+        reachable: false,
+        statusCode: 0,
+        contentType: '',
+        finalUrl: normalizedUrl,
+      };
+    }
+    throw error;
+  }
 
   // Some origins return incomplete content-type for HEAD, so do a tiny GET fallback.
   if (!response.headers.get('content-type')) {
@@ -131,7 +156,7 @@ export async function preflightUrl(inputUrl: string): Promise<{
   if (!['http:', 'https:'].includes(new URL(finalUrl).protocol)) {
     throw new Error('Only http(s) URLs are allowed');
   }
-  if (!contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) {
+  if (reachable && !contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) {
     throw new Error(`Unsupported content type: ${contentType || 'unknown'}`);
   }
   return { normalizedUrl, reachable, statusCode, contentType, finalUrl };
