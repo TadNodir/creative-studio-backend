@@ -441,6 +441,46 @@ Caching strategy:
 - Brand kit cache (logo + accent color), 24h.
 - Asset-by-URL cache (downloaded/uploaded result by URL hash), 7d.
 
+### URL Preflight
+
+Before URL-based generation starts, call:
+
+- `POST /api/url/preflight`
+- body: `{ "url": "https://example.com" }`
+- returns:
+  - `normalizedUrl`
+  - `reachable`
+  - `statusCode`
+  - `contentType`
+  - `finalUrl`
+
+Preflight behavior:
+- Normalizes URL and follows redirects (max `3`).
+- Uses strict timeout budget (`2s`) with header-first probing.
+- Rejects non-`http/https`, private/internal hosts (SSRF guard), and non-HTML targets.
+
+### URL Image Ingestion Priority
+
+For `POST /api/projects/generate/url`, image candidates are prioritized in this order:
+
+1. `og:image`
+2. `twitter:image`
+3. JSON-LD `image` values
+4. `<img>` candidates
+5. optional search fallback (`ENABLE_SEARCH_FALLBACK=true`)
+
+Filtering/scoring fast heuristics:
+- Rejects `svg`, `gif`, sprites, pixels, data URIs, tiny assets.
+- Deduplicates by normalized URL (keeps key sizing params only).
+- Prefers larger assets and aspect ratios compatible with 16:9 output.
+- Logs selected candidates with debug metadata:
+  - `chosenImages: [{ url, source, score, width, height }]`
+
+Image source attribution:
+- Each downloaded image asset stores provenance in `Asset.originalUrl` as:
+  - `<source>|<originalUrl>`
+- Source values: `og`, `twitter`, `jsonld`, `img`, `search_fallback`.
+
 ## Security Hardening (Implemented + Required Ops)
 
 Implemented in code:

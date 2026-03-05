@@ -55,7 +55,7 @@ test('selectBestImageCandidates filters and prioritizes likely hero images', asy
     'https://a.test/banner-xl.webp',
     'https://a.test/icon-small.jpg',
   ], 3);
-  assert.equal(result.length, 2);
+  assert.equal(result.length, 3);
   assert.equal(result[0], 'https://a.test/hero-1920.jpg');
   assert.ok(!result.includes('https://a.test/icon-small.jpg'));
 });

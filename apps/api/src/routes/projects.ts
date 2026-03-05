@@ -17,9 +17,14 @@ import {
   updateProjectSpec,
 } from '../services/projects.js';
 import { suggestBusinessCandidates } from '../services/business-resolver.js';
+import { preflightUrl } from '../services/fast-generation.js';
 import { coerceProjectSpec, serializeAsset, serializeRender } from '../services/serializers.js';
 
 const generateUrlBodySchema = z.object({
+  url: z.string().trim().min(1).max(2048),
+});
+
+const preflightUrlBodySchema = z.object({
   url: z.string().trim().min(1).max(2048),
 });
 
@@ -64,6 +69,19 @@ const uploadMaxBytes: Record<'logo' | 'image' | 'music', number> = {
 };
 
 export const projectRoutes: FastifyPluginAsync = async (fastify) => {
+  fastify.post('/api/url/preflight', {
+    config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+  }, async (request, reply) => {
+    const body = preflightUrlBodySchema.parse(request.body);
+    let result;
+    try {
+      result = await preflightUrl(body.url);
+    } catch (error) {
+      throw new AppError(400, error instanceof Error ? error.message : 'URL preflight failed');
+    }
+    return reply.send(result);
+  });
+
   fastify.get('/api/places/suggest', {
     config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
   }, async (request, reply) => {

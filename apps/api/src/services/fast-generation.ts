@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import * as cheerio from 'cheerio';
 import type { Prisma } from '@prisma/client';
-import { fetchWithRetry } from '../lib/http.js';
+import { fetchWithRetry, assertSafeOutboundUrl } from '../lib/http.js';
+import { getEnv } from '../env.js';
 
 export type GenerationStatus = 'draft' | 'enriching' | 'ready';
 
@@ -9,9 +10,28 @@ export type ParsedMetadata = {
   title?: string;
   description?: string;
   ogImage?: string;
+  twitterTitle?: string;
+  twitterDescription?: string;
+  twitterImage?: string;
   themeColor?: string;
   jsonLd: Array<Record<string, unknown>>;
+  businessName?: string;
+  businessDescription?: string;
+  businessPhone?: string;
+  businessAddress?: string;
+  logoCandidates: string[];
+  scoredCandidates: ScoredImageCandidate[];
   candidateImages: string[];
+};
+
+export type ImageCandidateSource = 'og' | 'twitter' | 'jsonld' | 'img' | 'search_fallback';
+
+export type ScoredImageCandidate = {
+  url: string;
+  source: ImageCandidateSource;
+  score: number;
+  width?: number;
+  height?: number;
 };
 
 export type DownloadedAsset = {
@@ -20,6 +40,10 @@ export type DownloadedAsset = {
   r2Key: string;
   mimeType: string;
   fromCache: boolean;
+  source: ImageCandidateSource;
+  score?: number;
+  width?: number;
+  height?: number;
 };
 
 type Fetcher = (url: string, opts?: { timeoutMs?: number; retries?: number; headers?: Record<string, string> }) => Promise<Response>;
@@ -27,6 +51,7 @@ type Fetcher = (url: string, opts?: { timeoutMs?: number; retries?: number; head
 const DOMAIN_CACHE_TTL_SEC = 24 * 60 * 60;
 const BRAND_CACHE_TTL_SEC = 24 * 60 * 60;
 const ASSET_CACHE_TTL_SEC = 7 * 24 * 60 * 60;
+const SEARCH_FALLBACK_TIMEOUT_MS = 3_500;
 
 export async function fetchHtmlWithBudget(
   url: string,
@@ -53,18 +78,81 @@ export async function fetchHtmlWithBudget(
   return { html, finalUrl: response.url || normalizeHttpUrl(url) };
 }
 
+export async function preflightUrl(inputUrl: string): Promise<{
+  normalizedUrl: string;
+  reachable: boolean;
+  statusCode: number;
+  contentType: string;
+  finalUrl: string;
+}> {
+  const normalizedUrl = normalizeHttpUrl(inputUrl);
+  await assertSafeOutboundUrl(normalizedUrl);
+  const commonHeaders = {
+    accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
+    'user-agent': 'Mozilla/5.0 (compatible; VibeStudioBot/1.0)',
+  };
+  let response = await fetchWithRetry(normalizedUrl, {
+    method: 'HEAD',
+    timeoutMs: 2_000,
+    retries: 0,
+    maxRedirects: 3,
+    headers: commonHeaders,
+  }).catch(async () => {
+    return fetchWithRetry(normalizedUrl, {
+      method: 'GET',
+      timeoutMs: 2_000,
+      retries: 0,
+      maxRedirects: 3,
+      headers: {
+        ...commonHeaders,
+        range: 'bytes=0-2048',
+      },
+    });
+  });
+
+  // Some origins return incomplete content-type for HEAD, so do a tiny GET fallback.
+  if (!response.headers.get('content-type')) {
+    response = await fetchWithRetry(normalizedUrl, {
+      method: 'GET',
+      timeoutMs: 2_000,
+      retries: 0,
+      maxRedirects: 3,
+      headers: {
+        ...commonHeaders,
+        range: 'bytes=0-2048',
+      },
+    });
+  }
+  const statusCode = response.status;
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  const finalUrl = response.url || normalizedUrl;
+  const reachable = response.ok;
+
+  if (!['http:', 'https:'].includes(new URL(finalUrl).protocol)) {
+    throw new Error('Only http(s) URLs are allowed');
+  }
+  if (!contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) {
+    throw new Error(`Unsupported content type: ${contentType || 'unknown'}`);
+  }
+  return { normalizedUrl, reachable, statusCode, contentType, finalUrl };
+}
+
 export function extractOgAndJsonLd(html: string, baseUrl: string): ParsedMetadata {
   const $ = cheerio.load(html);
   const base = new URL(baseUrl);
-  const title =
-    $('meta[property="og:title"]').attr('content')?.trim() ||
-    $('title').first().text().trim() ||
-    undefined;
-  const description =
-    $('meta[property="og:description"]').attr('content')?.trim() ||
-    $('meta[name="description"]').attr('content')?.trim() ||
-    undefined;
-  const ogImage = absolutizeUrl($('meta[property="og:image"]').attr('content'), base);
+  const title = pickFirstMetaValue($, [
+    'meta[property="og:title"]',
+    'meta[name="twitter:title"]',
+  ]) || $('title').first().text().trim() || undefined;
+  const description = pickFirstMetaValue($, [
+    'meta[property="og:description"]',
+    'meta[name="twitter:description"]',
+    'meta[name="description"]',
+  ]) || undefined;
+  const ogImage = absolutizeUrl(pickFirstMetaValue($, ['meta[property="og:image"]']) || undefined, base);
+  const twitterTitle = pickFirstMetaValue($, ['meta[name="twitter:title"]']) || undefined;
+  const twitterDescription = pickFirstMetaValue($, ['meta[name="twitter:description"]']) || undefined;
+  const twitterImage = absolutizeUrl(pickFirstMetaValue($, ['meta[name="twitter:image"]']) || undefined, base);
   const themeColor =
     $('meta[name="theme-color"]').attr('content')?.trim() ||
     $('meta[name="msapplication-TileColor"]').attr('content')?.trim() ||
@@ -76,54 +164,86 @@ export function extractOgAndJsonLd(html: string, baseUrl: string): ParsedMetadat
     if (!raw) return;
     try {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        parsed.forEach((p) => {
-          if (p && typeof p === 'object') jsonLd.push(p as Record<string, unknown>);
-        });
-      } else if (parsed && typeof parsed === 'object') {
-        jsonLd.push(parsed as Record<string, unknown>);
-      }
+      collectJsonLdNodes(parsed, jsonLd);
     } catch {
       // ignore malformed JSON-LD
     }
   });
 
-  const imgCandidates: Array<{ url: string; width?: number; height?: number; score: number }> = [];
-  if (ogImage) imgCandidates.push({ url: ogImage, score: 10_000 });
+  const business = extractBusinessFromJsonLd(jsonLd);
+  const logoCandidates = extractLogoCandidates($, base, jsonLd, ogImage, twitterImage);
+
+  const imgCandidates: ScoredImageCandidate[] = [];
+  if (ogImage) imgCandidates.push(scoreImageCandidate({ url: ogImage, source: 'og' }));
+  if (twitterImage) imgCandidates.push(scoreImageCandidate({ url: twitterImage, source: 'twitter' }));
+  for (const imageUrl of extractJsonLdImageUrls(jsonLd, base)) {
+    imgCandidates.push(scoreImageCandidate({ url: imageUrl, source: 'jsonld' }));
+  }
 
   $('img').each((_, el) => {
     const src = $(el).attr('src') || $(el).attr('data-src') || $(el).attr('data-lazy-src');
     const abs = absolutizeUrl(src, base);
     if (!abs || !/^https?:/i.test(abs)) return;
-    const width = Number.parseInt($(el).attr('width') ?? '', 10);
-    const height = Number.parseInt($(el).attr('height') ?? '', 10);
-    const area = Number.isFinite(width) && Number.isFinite(height) ? width * height : 0;
-    const aspectPenalty =
-      Number.isFinite(width) && Number.isFinite(height) && height > 0
-        ? Math.abs(width / height - 16 / 9) * 100
-        : 20;
-    imgCandidates.push({ url: abs, width, height, score: area - aspectPenalty });
+    const width = parseMaybeInt($(el).attr('width'));
+    const height = parseMaybeInt($(el).attr('height'));
+    imgCandidates.push(scoreImageCandidate({ url: abs, source: 'img', width, height }));
   });
+
+  const scoredCandidates = selectBestImageCandidatesDetailed(imgCandidates, 24);
 
   return {
     title,
     description,
     ogImage,
+    twitterTitle,
+    twitterDescription,
+    twitterImage,
     themeColor,
     jsonLd,
-    candidateImages: selectBestImageCandidates(imgCandidates.map((c) => c.url), 12),
+    businessName: business.name,
+    businessDescription: business.description,
+    businessPhone: business.phone,
+    businessAddress: business.address,
+    logoCandidates,
+    scoredCandidates,
+    candidateImages: scoredCandidates.map((c) => c.url).slice(0, 12),
   };
 }
 
-export function selectBestImageCandidates(candidates: string[], maxCount = 12): string[] {
-  const deduped = [...new Set(candidates.map((c) => c.trim()).filter(Boolean))];
-  const filtered = deduped
-    .filter((url) => /^https?:\/\//i.test(url))
-    .filter((url) => !/\.(svg)(\?|$)/i.test(url))
-    .filter((url) => !/logo|icon|avatar|favicon/i.test(url));
+export function selectBestImageCandidates(
+  candidates: Array<string | ScoredImageCandidate>,
+  maxCount = 12,
+): string[] {
+  return selectBestImageCandidatesDetailed(candidates, maxCount).map((c) => c.url);
+}
 
-  const ranked = filtered.sort((a, b) => scoreImageUrl(b) - scoreImageUrl(a));
-  return ranked.slice(0, maxCount);
+export function selectBestImageCandidatesDetailed(
+  candidates: Array<string | ScoredImageCandidate>,
+  maxCount = 12,
+): ScoredImageCandidate[] {
+  const normalized: ScoredImageCandidate[] = [];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string') {
+      normalized.push(scoreImageCandidate({ url: candidate, source: 'img' }));
+    } else {
+      normalized.push(scoreImageCandidate(candidate));
+    }
+  }
+
+  const deduped = new Map<string, ScoredImageCandidate>();
+  for (const candidate of normalized) {
+    const key = normalizeImageUrlForDedup(candidate.url);
+    if (!key) continue;
+    const prev = deduped.get(key);
+    if (!prev || candidate.score > prev.score) {
+      deduped.set(key, candidate);
+    }
+  }
+
+  return [...deduped.values()]
+    .filter((candidate) => !shouldRejectImageCandidate(candidate))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, maxCount);
 }
 
 export async function headCheckCandidatesWithinBudget(
@@ -131,7 +251,7 @@ export async function headCheckCandidatesWithinBudget(
   budgetMs = 2_000,
 ): Promise<string[]> {
   const startedAt = Date.now();
-  const valid: string[] = [];
+  const scored: Array<{ url: string; score: number }> = [];
   for (const candidate of candidates) {
     if (Date.now() - startedAt > budgetMs) break;
     try {
@@ -143,17 +263,24 @@ export async function headCheckCandidatesWithinBudget(
       });
       if (!res.ok) continue;
       const contentType = res.headers.get('content-type')?.toLowerCase() ?? '';
-      if (contentType.startsWith('image/')) valid.push(candidate);
+      if (!contentType.startsWith('image/')) continue;
+      const contentLength = Number.parseInt(res.headers.get('content-length') ?? '', 10);
+      if (Number.isFinite(contentLength) && contentLength > 0 && contentLength < 12_000) continue;
+      const dims = inferDimensionsFromUrl(candidate);
+      const longEdge = Math.max(dims.width ?? 0, dims.height ?? 0);
+      const boost = longEdge >= 1200 ? 20 : longEdge >= 800 ? 8 : 0;
+      scored.push({ url: candidate, score: scoreImageUrl(candidate) + boost });
     } catch {
       // ignore
     }
   }
-  return valid.length > 0 ? valid : candidates.slice(0, 6);
+  if (scored.length === 0) return candidates.slice(0, 6);
+  return scored.sort((a, b) => b.score - a.score).map((item) => item.url);
 }
 
 export async function downloadAndUploadToR2Concurrently(input: {
   projectId: string;
-  urls: string[];
+  urls: Array<string | ScoredImageCandidate>;
   keyPrefix: string;
   maxAssets?: number;
   concurrency?: number;
@@ -183,7 +310,11 @@ export async function downloadAndUploadToR2Concurrently(input: {
   const timeoutMsPerRequest = input.timeoutMsPerRequest ?? 2_000;
   const totalBudgetMs = input.totalBudgetMs ?? 8_000;
   const concurrency = Math.max(1, Math.min(input.concurrency ?? 6, 6));
-  const urls = [...new Set(input.urls)].slice(0, maxAssets * 2);
+  const urls = input.urls.slice(0, maxAssets * 2).map((entry) =>
+    typeof entry === 'string'
+      ? scoreImageCandidate({ url: entry, source: 'img' })
+      : scoreImageCandidate(entry),
+  );
 
   const queue = [...urls];
   const results: DownloadedAsset[] = [];
@@ -191,8 +322,9 @@ export async function downloadAndUploadToR2Concurrently(input: {
   async function worker() {
     while (queue.length > 0 && results.length < maxAssets) {
       if (Date.now() - startedAt > totalBudgetMs) return;
-      const url = queue.shift();
-      if (!url) return;
+      const candidate = queue.shift();
+      if (!candidate) return;
+      const url = candidate.url;
       const hash = hashUrl(url);
       const cacheKey = `asset:url:${hash}`;
       const cached = deps?.getCachedAsset
@@ -205,6 +337,10 @@ export async function downloadAndUploadToR2Concurrently(input: {
           r2Key: cached.r2Key,
           mimeType: cached.mimeType,
           fromCache: true,
+          source: candidate.source,
+          score: candidate.score,
+          width: candidate.width,
+          height: candidate.height,
         });
         continue;
       }
@@ -232,6 +368,10 @@ export async function downloadAndUploadToR2Concurrently(input: {
           r2Key: uploaded.r2Key,
           mimeType: uploaded.mimeType,
           fromCache: false,
+          source: candidate.source,
+          score: candidate.score,
+          width: candidate.width,
+          height: candidate.height,
         });
       } catch {
         // best effort within budget
@@ -362,6 +502,24 @@ function scoreImageUrl(url: string): number {
   return score;
 }
 
+export async function getSearchFallbackCandidates(
+  seed: { query: string; domain?: string },
+): Promise<ScoredImageCandidate[]> {
+  const env = getEnv();
+  if (String(env.ENABLE_SEARCH_FALLBACK || '').toLowerCase() !== 'true') {
+    return [];
+  }
+
+  const query = [seed.query, seed.domain].filter(Boolean).join(' ').trim();
+  if (!query) return [];
+
+  const candidates = await searchViaSerpApi(query).catch(() => []);
+  return selectBestImageCandidatesDetailed(
+    candidates.map((url) => scoreImageCandidate({ url, source: 'search_fallback' })),
+    10,
+  );
+}
+
 function absolutizeUrl(url: string | undefined, base: URL): string | undefined {
   if (!url) return undefined;
   try {
@@ -369,4 +527,235 @@ function absolutizeUrl(url: string | undefined, base: URL): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function pickFirstMetaValue($: cheerio.CheerioAPI, selectors: string[]): string | null {
+  for (const selector of selectors) {
+    const value = $(selector).attr('content')?.trim();
+    if (value) return value;
+  }
+  return null;
+}
+
+function collectJsonLdNodes(input: unknown, out: Array<Record<string, unknown>>) {
+  if (!input) return;
+  if (Array.isArray(input)) {
+    input.forEach((entry) => collectJsonLdNodes(entry, out));
+    return;
+  }
+  if (typeof input !== 'object') return;
+  const obj = input as Record<string, unknown>;
+  out.push(obj);
+  const graph = obj['@graph'];
+  if (Array.isArray(graph)) {
+    graph.forEach((entry) => collectJsonLdNodes(entry, out));
+  }
+}
+
+function extractJsonLdImageUrls(jsonLd: Array<Record<string, unknown>>, base: URL): string[] {
+  const urls: string[] = [];
+  for (const node of jsonLd) {
+    const imageField = node.image;
+    for (const url of normalizeJsonLdImageField(imageField, base)) {
+      urls.push(url);
+    }
+  }
+  return urls;
+}
+
+function normalizeJsonLdImageField(value: unknown, base: URL): string[] {
+  if (!value) return [];
+  if (typeof value === 'string') {
+    const abs = absolutizeUrl(value, base);
+    return abs ? [abs] : [];
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap((entry) => normalizeJsonLdImageField(entry, base));
+  }
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    const src = typeof obj.url === 'string' ? obj.url : typeof obj.contentUrl === 'string' ? obj.contentUrl : null;
+    if (!src) return [];
+    const abs = absolutizeUrl(src, base);
+    return abs ? [abs] : [];
+  }
+  return [];
+}
+
+function extractBusinessFromJsonLd(jsonLd: Array<Record<string, unknown>>): {
+  name?: string;
+  description?: string;
+  phone?: string;
+  address?: string;
+} {
+  const isBusinessNode = (node: Record<string, unknown>) => {
+    const t = node['@type'];
+    if (typeof t === 'string') {
+      const lower = t.toLowerCase();
+      return lower.includes('organization') || lower.includes('localbusiness');
+    }
+    if (Array.isArray(t)) {
+      return t.some((item) => typeof item === 'string' && /(organization|localbusiness)/i.test(item));
+    }
+    return false;
+  };
+  const node = jsonLd.find(isBusinessNode);
+  if (!node) return {};
+
+  const addressField = node.address;
+  let address = '';
+  if (typeof addressField === 'string') {
+    address = addressField;
+  } else if (addressField && typeof addressField === 'object') {
+    const a = addressField as Record<string, unknown>;
+    const parts = [
+      a.streetAddress,
+      a.addressLocality,
+      a.addressRegion,
+      a.postalCode,
+      a.addressCountry,
+    ]
+      .filter((p) => typeof p === 'string' && p.trim())
+      .map((p) => String(p).trim());
+    address = parts.join(', ');
+  }
+
+  return {
+    name: typeof node.name === 'string' ? node.name.trim() : undefined,
+    description: typeof node.description === 'string' ? node.description.trim() : undefined,
+    phone: typeof node.telephone === 'string' ? node.telephone.trim() : undefined,
+    address: address || undefined,
+  };
+}
+
+function extractLogoCandidates(
+  $: cheerio.CheerioAPI,
+  base: URL,
+  jsonLd: Array<Record<string, unknown>>,
+  ogImage?: string,
+  twitterImage?: string,
+): string[] {
+  const candidates: string[] = [];
+  $('link[rel]').each((_, el) => {
+    const rel = ($(el).attr('rel') || '').toLowerCase();
+    if (!/(icon|apple-touch-icon|mask-icon)/i.test(rel)) return;
+    const href = absolutizeUrl($(el).attr('href'), base);
+    if (href) candidates.push(href);
+  });
+  for (const node of jsonLd) {
+    const logo = node.logo;
+    for (const logoUrl of normalizeJsonLdImageField(logo, base)) {
+      candidates.push(logoUrl);
+    }
+  }
+  if (ogImage) candidates.push(ogImage);
+  if (twitterImage) candidates.push(twitterImage);
+  return [...new Set(candidates)];
+}
+
+function parseMaybeInt(value: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function inferDimensionsFromUrl(url: string): { width?: number; height?: number } {
+  try {
+    const u = new URL(url);
+    const width = parseMaybeInt(
+      u.searchParams.get('w') || u.searchParams.get('width') || u.searchParams.get('maxwidth') || undefined,
+    );
+    const height = parseMaybeInt(
+      u.searchParams.get('h') || u.searchParams.get('height') || u.searchParams.get('maxheight') || undefined,
+    );
+    return { width, height };
+  } catch {
+    return {};
+  }
+}
+
+function scoreImageCandidate(candidate: {
+  url: string;
+  source: ImageCandidateSource;
+  width?: number;
+  height?: number;
+  score?: number;
+}): ScoredImageCandidate {
+  const dims = {
+    width: candidate.width ?? inferDimensionsFromUrl(candidate.url).width,
+    height: candidate.height ?? inferDimensionsFromUrl(candidate.url).height,
+  };
+
+  let score = candidate.score ?? 0;
+  if (candidate.source === 'og') score += 120;
+  if (candidate.source === 'twitter') score += 105;
+  if (candidate.source === 'jsonld') score += 95;
+  if (candidate.source === 'search_fallback') score += 88;
+  if (candidate.source === 'img') score += 65;
+  score += scoreImageUrl(candidate.url);
+
+  const longEdge = Math.max(dims.width ?? 0, dims.height ?? 0);
+  if (longEdge >= 1600) score += 28;
+  else if (longEdge >= 1200) score += 18;
+  else if (longEdge >= 800) score += 8;
+
+  if (dims.width && dims.height && dims.height > 0) {
+    const ratio = dims.width / dims.height;
+    if (ratio >= 0.9 && ratio <= 2.2) score += 14;
+    score -= Math.min(16, Math.abs(ratio - 16 / 9) * 10);
+  }
+
+  return {
+    url: candidate.url,
+    source: candidate.source,
+    score,
+    width: dims.width,
+    height: dims.height,
+  };
+}
+
+function shouldRejectImageCandidate(candidate: ScoredImageCandidate): boolean {
+  const url = candidate.url.toLowerCase();
+  if (!/^https?:\/\//i.test(url)) return true;
+  if (url.startsWith('data:')) return true;
+  if (/\.(svg|gif)(\?|$)/i.test(url)) return true;
+  if (/(sprite|tracking|pixel|spacer|favicon|avatar)/i.test(url)) return true;
+  const area = (candidate.width ?? 0) * (candidate.height ?? 0);
+  if (area > 0 && area < 60_000) return true;
+  return false;
+}
+
+function normalizeImageUrlForDedup(url: string): string | null {
+  try {
+    const u = new URL(url);
+    const keepParams = new URLSearchParams();
+    for (const key of ['w', 'h', 'width', 'height', 'fit', 'crop']) {
+      const value = u.searchParams.get(key);
+      if (value) keepParams.set(key, value);
+    }
+    u.search = keepParams.toString();
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+async function searchViaSerpApi(query: string): Promise<string[]> {
+  const apiKey = getEnv().SERPAPI_API_KEY?.trim();
+  if (!apiKey) return [];
+  const url = new URL('https://serpapi.com/search.json');
+  url.searchParams.set('engine', 'google_images');
+  url.searchParams.set('q', query);
+  url.searchParams.set('api_key', apiKey);
+  const response = await fetchWithRetry(url.toString(), {
+    timeoutMs: SEARCH_FALLBACK_TIMEOUT_MS,
+    retries: 0,
+  });
+  if (!response.ok) return [];
+  const json = (await response.json()) as any;
+  const images = Array.isArray(json?.images_results) ? json.images_results : [];
+  return images
+    .map((img: any) => (typeof img?.original === 'string' ? img.original : null))
+    .filter((u: string | null): u is string => Boolean(u))
+    .slice(0, 15);
 }

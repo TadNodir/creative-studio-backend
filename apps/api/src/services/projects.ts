@@ -18,7 +18,10 @@ import {
   getCachedBrandKit,
   getCachedDomainMetadata,
   getGenerationStatus,
+  getSearchFallbackCandidates,
+  preflightUrl,
   headCheckCandidatesWithinBudget,
+  selectBestImageCandidatesDetailed,
   selectBestImageCandidates,
   setCachedBrandKit,
   setCachedDomainMetadata,
@@ -35,35 +38,79 @@ import {
 export async function generateProjectFromUrl(url: string): Promise<{ projectId: string; spec: ProjectSpec }> {
   const startedAt = Date.now();
   const requestBudgetMs = 11_000;
-  const domain = extractDomain(url);
+  let preflight: Awaited<ReturnType<typeof preflightUrl>>;
+  try {
+    preflight = await preflightUrl(url);
+  } catch (error) {
+    throw new AppError(400, error instanceof Error ? error.message : 'URL preflight failed');
+  }
+  const domain = extractDomain(preflight.finalUrl);
   const fallbackImages = await getDeterministicPlaceholderImages(url, 6);
-  let companyName = websiteHostname(url);
-  let websiteUrl = url;
+  let companyName = websiteHostname(preflight.finalUrl);
+  let businessDescription = '';
+  let businessPhone = '';
+  let businessAddress = '';
+  let websiteUrl = preflight.finalUrl;
   let logoUrl = '';
   let accentColor = '#2563EB';
   let imageSources: string[] = fallbackImages;
+  let chosenDebug: Array<{
+    url: string;
+    source: string;
+    score: number;
+    width?: number;
+    height?: number;
+  }> = [];
 
   try {
     const cached = await getCachedDomainMetadata(domain);
     const brand = await getCachedBrandKit(domain);
     if (cached) {
-      companyName = cached.title || companyName;
-      websiteUrl = url;
-      imageSources = selectBestImageCandidates(cached.candidateImages, 6);
-      if (cached.ogImage) logoUrl = cached.ogImage;
+      companyName = cached.businessName || cached.title || companyName;
+      businessDescription = cached.businessDescription || cached.description || '';
+      businessPhone = cached.businessPhone || '';
+      businessAddress = cached.businessAddress || '';
+      websiteUrl = preflight.finalUrl;
+      const selected = selectBestImageCandidatesDetailed(cached.scoredCandidates ?? cached.candidateImages, 8);
+      imageSources = selected.map((c) => c.url).slice(0, 6);
+      chosenDebug = selected.slice(0, 6).map((c) => ({
+        url: c.url,
+        source: c.source,
+        score: c.score,
+        width: c.width,
+        height: c.height,
+      }));
+      if (cached.logoCandidates?.[0]) logoUrl = cached.logoCandidates[0];
+      else if (cached.ogImage) logoUrl = cached.ogImage;
       if (cached.themeColor) accentColor = normalizeHexColor(cached.themeColor) ?? accentColor;
     } else {
       const remaining = Math.max(2_000, requestBudgetMs - (Date.now() - startedAt));
-      const { html, finalUrl } = await fetchHtmlWithBudget(url, Math.min(2_000, remaining));
+      const { html, finalUrl } = await fetchHtmlWithBudget(preflight.finalUrl, Math.min(2_000, remaining));
       const parsed = extractOgAndJsonLd(html, finalUrl);
-      companyName = parsed.title || companyName;
+      companyName = parsed.businessName || parsed.title || parsed.twitterTitle || companyName;
+      businessDescription = parsed.businessDescription || parsed.description || parsed.twitterDescription || '';
+      businessPhone = parsed.businessPhone || '';
+      businessAddress = parsed.businessAddress || '';
       websiteUrl = finalUrl;
-      imageSources = selectBestImageCandidates(parsed.candidateImages, 6);
-      if (parsed.ogImage) logoUrl = parsed.ogImage;
+      let selected = selectBestImageCandidatesDetailed(parsed.scoredCandidates, 8);
+      if (selected.length < 4) {
+        const fallback = await getSearchFallbackCandidates({ query: companyName, domain });
+        selected = selectBestImageCandidatesDetailed([...selected, ...fallback], 8);
+      }
+      imageSources = selected.map((c) => c.url).slice(0, 6);
+      chosenDebug = selected.slice(0, 6).map((c) => ({
+        url: c.url,
+        source: c.source,
+        score: c.score,
+        width: c.width,
+        height: c.height,
+      }));
+      if (parsed.logoCandidates?.[0]) logoUrl = parsed.logoCandidates[0];
+      else if (parsed.ogImage) logoUrl = parsed.ogImage;
       if (parsed.themeColor) accentColor = normalizeHexColor(parsed.themeColor) ?? accentColor;
       await setCachedDomainMetadata(domain, parsed);
       await setCachedBrandKit(domain, {
-        logoUrl: parsed.ogImage,
+        logoUrl: parsed.logoCandidates?.[0] || parsed.ogImage,
         accentColor: parsed.themeColor,
       });
     }
@@ -75,6 +122,13 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
 
   imageSources = await headCheckCandidatesWithinBudget(imageSources, 2_000);
   if (imageSources.length === 0) imageSources = fallbackImages;
+  if (chosenDebug.length === 0) {
+    chosenDebug = imageSources.slice(0, 6).map((imageUrl) => ({
+      url: imageUrl,
+      source: 'img',
+      score: 0,
+    }));
+  }
   const project = await prisma.project.create({
     data: {
       sourceType: 'url',
@@ -85,12 +139,12 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
 
   const spec = await buildInitialProjectSpec({
     companyName: companyName || 'Website',
-    address: '',
-    phone: '',
+    address: businessAddress,
+    phone: businessPhone,
     websiteUrl,
     logoUrl: logoUrl || imageSources[0] || '',
     imageUrls: imageSources.slice(0, 6),
-    sourceHint: url,
+    sourceHint: preflight.finalUrl,
   });
   spec.tracks.bottomBanner.accentColor = accentColor;
   projectSpecSchema.parse(spec);
@@ -113,6 +167,7 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     domain,
     elapsedMs: Date.now() - startedAt,
     imageCount: spec.scenes.length,
+    chosenImages: chosenDebug,
   });
 
   const renderJobId = await createRenderJobAndQueue(project.id, 'preview');

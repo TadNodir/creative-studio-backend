@@ -11,7 +11,8 @@ import {
   extractOgAndJsonLd,
   getCachedBrandKit,
   getCachedDomainMetadata,
-  selectBestImageCandidates,
+  getSearchFallbackCandidates,
+  selectBestImageCandidatesDetailed,
   setCachedBrandKit,
   setCachedDomainMetadata,
   setGenerationStatus,
@@ -35,7 +36,10 @@ export function createEnrichmentWorker() {
 
         const spec = projectSpecSchema.parse(project.specJson);
 
-      let candidates: string[] = spec.scenes.map((s) => s.imageUrl).filter(Boolean);
+      let candidates = selectBestImageCandidatesDetailed(
+        spec.scenes.map((s) => s.imageUrl).filter(Boolean),
+        16,
+      );
       let brandLogo = spec.tracks.bottomBanner.logoUrl;
       let accentColor = spec.tracks.bottomBanner.accentColor;
 
@@ -45,17 +49,34 @@ export function createEnrichmentWorker() {
           const cached = await getCachedDomainMetadata(domain);
           const brandCached = await getCachedBrandKit(domain);
           if (cached) {
-            candidates = selectBestImageCandidates([...cached.candidateImages, ...candidates], 12);
+            candidates = selectBestImageCandidatesDetailed(
+              [...(cached.scoredCandidates ?? []), ...cached.candidateImages, ...candidates],
+              16,
+            );
           } else {
             const { html, finalUrl } = await fetchHtmlWithBudget(sourceValue, 2_000);
             const parsed = extractOgAndJsonLd(html, finalUrl);
-            candidates = selectBestImageCandidates([...parsed.candidateImages, ...candidates], 12);
+            candidates = selectBestImageCandidatesDetailed(
+              [...parsed.scoredCandidates, ...candidates],
+              16,
+            );
+            if (candidates.length < 4) {
+              const searchFallback = await getSearchFallbackCandidates({
+                query: parsed.businessName || parsed.title || domain,
+                domain,
+              });
+              candidates = selectBestImageCandidatesDetailed(
+                [...candidates, ...searchFallback],
+                16,
+              );
+            }
             await setCachedDomainMetadata(domain, parsed);
             await setCachedBrandKit(domain, {
-              logoUrl: parsed.ogImage,
+              logoUrl: parsed.logoCandidates?.[0] || parsed.ogImage,
               accentColor: parsed.themeColor,
             });
-            if (parsed.ogImage) brandLogo = parsed.ogImage;
+            if (parsed.logoCandidates?.[0]) brandLogo = parsed.logoCandidates[0];
+            else if (parsed.ogImage) brandLogo = parsed.ogImage;
             if (parsed.themeColor) accentColor = parsed.themeColor;
           }
           if (brandCached?.logoUrl) brandLogo = brandCached.logoUrl;
@@ -71,7 +92,10 @@ export function createEnrichmentWorker() {
               : { query: sourceValue },
           );
           if (business.resolved?.photoUrls?.length) {
-            candidates = selectBestImageCandidates([...business.resolved.photoUrls, ...candidates], 12);
+            candidates = selectBestImageCandidatesDetailed(
+              [...business.resolved.photoUrls, ...candidates],
+              16,
+            );
           }
         } catch {
           // best effort
@@ -95,13 +119,21 @@ export function createEnrichmentWorker() {
           ...scene,
           imageUrl: chosen[idx % chosen.length]!.publicUrl,
         }));
+        // eslint-disable-next-line no-console
+        console.log('[enrichment] chosenImages', chosen.map((c) => ({
+          url: c.sourceUrl,
+          source: c.source,
+          score: c.score ?? 0,
+          width: c.width,
+          height: c.height,
+        })));
         for (const asset of chosen) {
           await prisma.asset.create({
             data: {
               projectId,
               type: 'image',
               source: sourceType === 'url' ? 'scrape' : 'places',
-              originalUrl: asset.sourceUrl,
+              originalUrl: `${asset.source}|${asset.sourceUrl}`,
               r2Key: asset.r2Key,
               mimeType: asset.mimeType,
             },
