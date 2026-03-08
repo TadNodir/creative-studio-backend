@@ -18,7 +18,7 @@ function makePlaceholderSvg(index: number): Buffer {
   <rect width="1920" height="1080" fill="url(#g)"/>
   <circle cx="${220 + index * 40}" cy="${180 + index * 30}" r="140" fill="${fg}" opacity="0.08"/>
   <circle cx="${1650 - index * 30}" cy="${860 - index * 10}" r="210" fill="${fg}" opacity="0.06"/>
-  <text x="120" y="430" fill="${fg}" font-size="92" font-family="Arial, sans-serif" font-weight="700">Vibe Studio Placeholder ${index + 1}</text>
+  <text x="120" y="430" fill="${fg}" font-size="92" font-family="Arial, sans-serif" font-weight="700">TADNAR Creative Studio Placeholder ${index + 1}</text>
   <text x="120" y="540" fill="${fg}" font-size="44" font-family="Arial, sans-serif" opacity="0.9">Fallback image used when scraping or Places photos are unavailable.</text>
 </svg>`;
   return Buffer.from(svg, 'utf8');

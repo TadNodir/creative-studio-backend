@@ -48,7 +48,7 @@ export type DownloadedAsset = {
 
 export function isPlaceholderImageUrl(url: string): boolean {
   const value = String(url || '').toLowerCase();
-  return value.includes('/seed/placeholders/') || value.includes('vibe studio placeholder');
+  return value.includes('/seed/placeholders/') || value.includes('creative studio placeholder');
 }
 
 type Fetcher = (url: string, opts?: { timeoutMs?: number; retries?: number; headers?: Record<string, string> }) => Promise<Response>;

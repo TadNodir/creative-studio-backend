@@ -1,6 +1,6 @@
-# Vibe Studio Backend Monorepo (API + Worker)
+# tADnar creative studio Backend Monorepo (API + Worker)
 
-TypeScript backend for a simplified Vibe Studio clone, designed for Railway deployment.
+TypeScript backend for a simplified Creative Studio for advertisement generation, designed for Railway deployment.
 
 This repo scaffolds:
 
