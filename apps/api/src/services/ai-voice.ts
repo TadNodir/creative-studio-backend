@@ -211,6 +211,7 @@ function normalizeScriptText(text: string): string {
 }
 
 function enforceVoiceoverConstraints(text: string, seed: ScriptSeed): string {
+  const companyName = normalizeCompanyNameForScript(seed.companyName);
   let noUrl = text
     .replace(/\bhttps?:\/\/\S+/gi, '')
     .replace(/\bwww\.\S+/gi, '')
@@ -228,15 +229,56 @@ function enforceVoiceoverConstraints(text: string, seed: ScriptSeed): string {
     noUrl = noUrl.replace(new RegExp(escaped, 'gi'), '').replace(/\s+/g, ' ').trim();
   }
 
+  noUrl = noUrl
+    .replace(/\b(introducing|discover)\s*,/gi, '$1')
+    .replace(/\s+,/g, ',')
+    .replace(/\(\s*\)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!containsCompanyReference(noUrl, companyName)) {
+    noUrl = `${companyName} delivers premium service and a professional customer experience. ${noUrl}`.trim();
+  }
+
   const words = noUrl.split(' ').filter(Boolean);
   const limited = words.slice(0, 85).join(' ').trim();
-  return limited || noUrl;
+  return limited || `${companyName} delivers premium service and a professional customer experience.`;
 }
 
 function buildFallbackAdScript(seed: ScriptSeed): string {
-  const name = (seed.companyName || 'our business').trim();
+  const name = normalizeCompanyNameForScript(seed.companyName);
   const raw = `Discover ${name}, where quality service and standout results come first. Our team helps you find the right solution fast, with a smooth and professional experience from start to finish. Choose ${name} for trusted expertise, premium care, and real value. Visit us today and see why so many customers choose us again and again.`;
   return enforceVoiceoverConstraints(normalizeScriptText(raw), seed);
+}
+
+function normalizeCompanyNameForScript(name: string | undefined): string {
+  const raw = (name || '').trim();
+  if (!raw) return 'this business';
+  const withoutProtocol = raw.replace(/^https?:\/\//i, '');
+  const withoutWww = withoutProtocol.replace(/^www\./i, '');
+  const hostLike = withoutWww.replace(/\/.*$/, '');
+  const root = hostLike.split('.')[0] || hostLike;
+  const cleaned = root
+    .replace(/[-_]+/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return 'this business';
+  return cleaned
+    .split(' ')
+    .map((part) => (part ? part[0]!.toUpperCase() + part.slice(1) : part))
+    .join(' ');
+}
+
+function containsCompanyReference(script: string, companyName: string): boolean {
+  const normalizedScript = script.toLowerCase();
+  const parts = companyName
+    .toLowerCase()
+    .split(' ')
+    .map((p) => p.trim())
+    .filter((p) => p.length >= 3);
+  if (parts.length === 0) return false;
+  return parts.some((part) => normalizedScript.includes(part));
 }
 
 async function safeReadText(response: Response): Promise<string> {

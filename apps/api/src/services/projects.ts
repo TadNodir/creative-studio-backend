@@ -81,7 +81,7 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     },
   });
   const fallbackImages = await getDeterministicPlaceholderImages(url, 6);
-  let companyName = websiteHostname(preflight.finalUrl);
+  let companyName = deriveCompanyNameFromUrl(preflight.finalUrl);
   let businessDescription = '';
   let businessPhone = '';
   let businessAddress = '';
@@ -265,7 +265,7 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
   }
 
   const spec = await buildInitialProjectSpec({
-    companyName: companyName || 'Website',
+    companyName: companyName || 'Business',
     address: businessAddress,
     phone: businessPhone,
     websiteUrl,
@@ -677,6 +677,21 @@ function websiteHostname(url: string) {
   } catch {
     return url;
   }
+}
+
+function deriveCompanyNameFromUrl(url: string): string {
+  const host = websiteHostname(url).toLowerCase().replace(/^www\./, '');
+  const root = host.split('.')[0] || host;
+  const cleaned = root
+    .replace(/[-_]+/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return host || 'Business';
+  return cleaned
+    .split(' ')
+    .map((part) => (part ? part[0]!.toUpperCase() + part.slice(1) : part))
+    .join(' ');
 }
 
 function inferBusinessTypeFromSpec(spec: ProjectSpec): string {

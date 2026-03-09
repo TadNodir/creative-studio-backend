@@ -40,13 +40,13 @@ export async function fetchSearchApiImagesForWebsite(input: {
   }
 
   const json = (await response.json()) as Record<string, unknown>;
-  const rawResults = readArrayField(json, ['image_results', 'images_results']);
+  const rawResults = readImageRows(json);
   const candidates: ImageCandidate[] = [];
 
   for (const item of rawResults) {
     if (!item || typeof item !== 'object') continue;
     const row = item as Record<string, unknown>;
-    const originalUrl = pickString(row, ['original', 'original_image', 'image']);
+    const originalUrl = pickImageUrl(row);
     if (!originalUrl || !/^https?:\/\//i.test(originalUrl)) continue;
     if (shouldRejectImageRow(originalUrl, row)) continue;
     try {
@@ -57,11 +57,11 @@ export async function fetchSearchApiImagesForWebsite(input: {
 
     const candidate: ImageCandidate = {
       originalUrl,
-      thumbnailUrl: pickString(row, ['thumbnail', 'thumbnail_url']) || undefined,
+      thumbnailUrl: pickString(row, ['thumbnail', 'thumbnail_url', 'thumbnail_image']) || undefined,
       sourceTitle: pickString(row, ['title', 'source', 'domain']) || undefined,
-      sourceLink: pickString(row, ['link', 'source_link']) || undefined,
-      width: pickNumber(row, ['width', 'image_width']),
-      height: pickNumber(row, ['height', 'image_height']),
+      sourceLink: pickString(row, ['link', 'source_link', 'source']) || undefined,
+      width: pickNumber(row, ['width', 'image_width', 'original_width']),
+      height: pickNumber(row, ['height', 'image_height', 'original_height']),
       provider: 'searchapi',
     };
     candidates.push(candidate);
@@ -80,12 +80,12 @@ export async function fetchSearchApiImagesForWebsite(input: {
     }).catch(() => null);
     if (retryRes?.ok) {
       const retryJson = (await retryRes.json()) as Record<string, unknown>;
-      const retryRows = readArrayField(retryJson, ['image_results', 'images_results']);
+      const retryRows = readImageRows(retryJson);
       for (const item of retryRows) {
         if (candidates.length >= 6) break;
         if (!item || typeof item !== 'object') continue;
         const row = item as Record<string, unknown>;
-        const originalUrl = pickString(row, ['original', 'original_image', 'image']);
+        const originalUrl = pickImageUrl(row);
         if (!originalUrl || !/^https?:\/\//i.test(originalUrl)) continue;
         if (shouldRejectImageRow(originalUrl, row)) continue;
         try {
@@ -95,11 +95,11 @@ export async function fetchSearchApiImagesForWebsite(input: {
         }
         candidates.push({
           originalUrl,
-          thumbnailUrl: pickString(row, ['thumbnail', 'thumbnail_url']) || undefined,
+          thumbnailUrl: pickString(row, ['thumbnail', 'thumbnail_url', 'thumbnail_image']) || undefined,
           sourceTitle: pickString(row, ['title', 'source', 'domain']) || undefined,
-          sourceLink: pickString(row, ['link', 'source_link']) || undefined,
-          width: pickNumber(row, ['width', 'image_width']),
-          height: pickNumber(row, ['height', 'image_height']),
+          sourceLink: pickString(row, ['link', 'source_link', 'source']) || undefined,
+          width: pickNumber(row, ['width', 'image_width', 'original_width']),
+          height: pickNumber(row, ['height', 'image_height', 'original_height']),
           provider: 'searchapi',
         });
       }
@@ -132,8 +132,8 @@ function shouldRejectImageRow(url: string, row: Record<string, unknown>): boolea
   if (/(\.svg|\.gif)(\?|$)/i.test(lower)) return true;
   if (/(logo|icon|favicon|sprite|thumb|thumbnail|avatar|pixel|tracking)/i.test(lower)) return true;
 
-  const width = pickNumber(row, ['width', 'image_width']);
-  const height = pickNumber(row, ['height', 'image_height']);
+  const width = pickNumber(row, ['width', 'image_width', 'original_width']);
+  const height = pickNumber(row, ['height', 'image_height', 'original_height']);
   if (width && height) {
     if (width < 360 || height < 220) return true;
   } else {
@@ -152,6 +152,47 @@ function readArrayField(
     if (Array.isArray(value)) return value as Array<Record<string, unknown>>;
   }
   return [];
+}
+
+function readImageRows(input: Record<string, unknown>): Array<Record<string, unknown>> {
+  const direct = readArrayField(input, ['image_results', 'images_results', 'images', 'results']);
+  if (direct.length > 0) return direct;
+
+  const data = input.data;
+  if (data && typeof data === 'object') {
+    const nested = readArrayField(data as Record<string, unknown>, ['image_results', 'images_results', 'images', 'results']);
+    if (nested.length > 0) return nested;
+  }
+
+  const visual = input.visual_matches;
+  if (Array.isArray(visual)) return visual as Array<Record<string, unknown>>;
+  return [];
+}
+
+function pickImageUrl(input: Record<string, unknown>): string | null {
+  const direct = pickString(input, [
+    'original',
+    'original_image',
+    'image',
+    'image_url',
+    'url',
+    'media',
+  ]);
+  if (direct) return direct;
+
+  const original = input.original;
+  if (original && typeof original === 'object') {
+    const fromNested = pickString(original as Record<string, unknown>, ['url', 'link', 'image', 'src']);
+    if (fromNested) return fromNested;
+  }
+
+  const image = input.image;
+  if (image && typeof image === 'object') {
+    const fromNested = pickString(image as Record<string, unknown>, ['url', 'link', 'src']);
+    if (fromNested) return fromNested;
+  }
+
+  return null;
 }
 
 function pickString(input: Record<string, unknown>, keys: string[]): string | null {
