@@ -107,14 +107,16 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     const selectedSearchApi = searchApiCandidates
       .filter((candidate) => !isPlaceholderImageUrl(candidate.originalUrl))
       .slice(0, 6);
-    imageSources = selectedSearchApi.map((candidate) => candidate.originalUrl);
-    chosenDebug = selectedSearchApi.map((candidate) => ({
-      url: candidate.originalUrl,
-      source: 'searchapi',
-      score: 0,
-      width: candidate.width,
-      height: candidate.height,
-    }));
+    if (selectedSearchApi.length > 0) {
+      imageSources = selectedSearchApi.map((candidate) => candidate.originalUrl);
+      chosenDebug = selectedSearchApi.map((candidate) => ({
+        url: candidate.originalUrl,
+        source: 'searchapi',
+        score: 0,
+        width: candidate.width,
+        height: candidate.height,
+      }));
+    }
   } catch {
     // fall back below
   } finally {

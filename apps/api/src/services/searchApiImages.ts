@@ -1,5 +1,5 @@
 import { getEnv } from '../env.js';
-import { assertSafeOutboundUrl, fetchWithRetry } from '../lib/http.js';
+import { fetchWithRetry } from '../lib/http.js';
 import { extractDomain, normalizeHttpUrl } from './fast-generation.js';
 
 export type ImageCandidate = {
@@ -49,11 +49,7 @@ export async function fetchSearchApiImagesForWebsite(input: {
     const originalUrl = pickImageUrl(row);
     if (!originalUrl || !/^https?:\/\//i.test(originalUrl)) continue;
     if (shouldRejectImageRow(originalUrl, row)) continue;
-    try {
-      await assertSafeOutboundUrl(originalUrl);
-    } catch {
-      continue;
-    }
+    if (isLikelyUnsafeImageUrl(originalUrl)) continue;
 
     const candidate: ImageCandidate = {
       originalUrl,
@@ -88,11 +84,7 @@ export async function fetchSearchApiImagesForWebsite(input: {
         const originalUrl = pickImageUrl(row);
         if (!originalUrl || !/^https?:\/\//i.test(originalUrl)) continue;
         if (shouldRejectImageRow(originalUrl, row)) continue;
-        try {
-          await assertSafeOutboundUrl(originalUrl);
-        } catch {
-          continue;
-        }
+        if (isLikelyUnsafeImageUrl(originalUrl)) continue;
         candidates.push({
           originalUrl,
           thumbnailUrl: pickString(row, ['thumbnail', 'thumbnail_url', 'thumbnail_image']) || undefined,
@@ -130,17 +122,32 @@ function cleanBrandText(value: string): string {
 function shouldRejectImageRow(url: string, row: Record<string, unknown>): boolean {
   const lower = url.toLowerCase();
   if (/(\.svg|\.gif)(\?|$)/i.test(lower)) return true;
-  if (/(logo|icon|favicon|sprite|thumb|thumbnail|avatar|pixel|tracking)/i.test(lower)) return true;
+  if (/(sprite|pixel|tracking|spacer)/i.test(lower)) return true;
 
   const width = pickNumber(row, ['width', 'image_width', 'original_width']);
   const height = pickNumber(row, ['height', 'image_height', 'original_height']);
   if (width && height) {
-    if (width < 360 || height < 220) return true;
+    if (width < 220 || height < 160) return true;
   } else {
     const title = pickString(row, ['title'])?.toLowerCase() ?? '';
-    if (/logo|icon|favicon/.test(title)) return true;
+    if (/favicon/.test(title)) return true;
   }
   return false;
+}
+
+function isLikelyUnsafeImageUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (!/^https?:$/i.test(parsed.protocol)) return true;
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
+    // quick IP-literal block for SSRF safety in candidate stage; full checks still happen on download fetch.
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return true;
+    if (host.includes(':') && !host.includes('.')) return true;
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 function readArrayField(

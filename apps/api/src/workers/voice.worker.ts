@@ -43,9 +43,14 @@ export function createVoiceWorker() {
         throw new Error('OPENAI_API_KEY is required for strict voice generation');
       }
 
+      const normalizedCompanyName =
+        normalizeCompanyName(spec.tracks.bottomBanner.companyName) ||
+        normalizeCompanyName(spec.tracks.endScreen.companyName) ||
+        'this business';
+
       const scriptText = await withTimeout(
         generateMarketingScriptWithOpenAiStrict({
-          companyName: spec.tracks.bottomBanner.companyName || spec.tracks.endScreen.companyName,
+          companyName: normalizedCompanyName,
           address: spec.tracks.bottomBanner.address || spec.tracks.endScreen.address,
           phone: spec.tracks.bottomBanner.phone || spec.tracks.endScreen.phone,
           websiteUrl: spec.tracks.bottomBanner.websiteUrl || spec.tracks.endScreen.websiteUrl,
@@ -103,6 +108,20 @@ export function createVoiceWorker() {
   });
 
   return worker;
+}
+
+function normalizeCompanyName(value: string | undefined): string {
+  const raw = (value || '').trim();
+  if (!raw) return '';
+  const withoutProto = raw.replace(/^https?:\/\//i, '');
+  const withoutWww = withoutProto.replace(/^www\./i, '');
+  const hostLike = withoutWww.replace(/\/.*$/, '');
+  const root = hostLike.split('.')[0] || hostLike;
+  return root
+    .replace(/[-_]+/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {

@@ -46,6 +46,7 @@ async function generateMarketingScriptWithOpenAiInternal(
   }
 
   const durationSec = Math.max(10, Math.min(120, seed.durationSec ?? 30));
+  const normalizedCompanyName = normalizeCompanyNameForScript(seed.companyName);
   const systemPrompt = [
     'You are a professional advertising copywriter specializing in short video ad voiceovers for businesses.',
     '',
@@ -78,7 +79,7 @@ async function generateMarketingScriptWithOpenAiInternal(
   const userPrompt = [
     'Write a professional 30-second video ad voiceover script for the following business.',
     '',
-    `Business Name: ${seed.companyName || 'Business'}`,
+    `Business Name: ${normalizedCompanyName || 'Business'}`,
     `Business Type: ${businessType}`,
     `Description: ${businessDescription}`,
     `Products/Services: ${services}`,
