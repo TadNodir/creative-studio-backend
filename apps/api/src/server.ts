@@ -37,7 +37,9 @@ export async function buildServer() {
     requestTimeout: 15_000,
     keepAliveTimeout: 5_000,
     connectionTimeout: 10_000,
-    maxParamLength: 256,
+    routerOptions: {
+      maxParamLength: 256,
+    },
   });
 
   const allowedOrigins = env.API_CORS_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean);

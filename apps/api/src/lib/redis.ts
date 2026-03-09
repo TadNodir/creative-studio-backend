@@ -16,13 +16,13 @@ const RedisCtor = IORedis as unknown as new (
 ) => any;
 
 const REDIS_CONNECT_TIMEOUT_MS = 5_000;
-const REDIS_COMMAND_TIMEOUT_MS = 4_000;
+const REDIS_COMMAND_TIMEOUT_MS = 15_000;
 const REDIS_MAX_RETRY_DELAY_MS = 5_000;
-const REDIS_MAX_RECONNECT_ATTEMPTS = 40;
+const REDIS_MAX_RECONNECT_ATTEMPTS = 200;
 
 function redisRetryStrategy(times: number): number | null {
   if (times >= REDIS_MAX_RECONNECT_ATTEMPTS) {
-    // Stop noisy infinite retries and let process supervisor restart if needed.
+    // Allow long-lived services to survive transient Railway network stalls.
     return null;
   }
   const delay = Math.min(200 * 2 ** Math.min(times, 5), REDIS_MAX_RETRY_DELAY_MS);
@@ -37,7 +37,7 @@ function createRedisClient() {
     commandTimeout: REDIS_COMMAND_TIMEOUT_MS,
     keepAlive: 30_000,
     retryStrategy: redisRetryStrategy,
-    enableOfflineQueue: false,
+    enableOfflineQueue: true,
   });
 
   attachRedisDiagnostics(client);
