@@ -11,7 +11,9 @@ import { resolveBusiness } from './business-resolver.js';
 import { getDeterministicPlaceholderImages } from './placeholders.js';
 import { buildInitialProjectSpec } from './spec-builder.js';
 import { assertProjectSpecMediaUrlsSafe } from './spec-security.js';
+import { fetchSearchApiImagesForWebsite } from './searchApiImages.js';
 import {
+  downloadAndUploadToR2Concurrently,
   extractDomain,
   extractOgAndJsonLd,
   fetchHtmlWithBudget,
@@ -71,6 +73,13 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     });
   }
   const domain = extractDomain(preflight.finalUrl);
+  const project = await prisma.project.create({
+    data: {
+      sourceType: 'url',
+      sourceValue: url,
+      specJson: {},
+    },
+  });
   const fallbackImages = await getDeterministicPlaceholderImages(url, 6);
   let companyName = websiteHostname(preflight.finalUrl);
   let businessDescription = '';
@@ -87,8 +96,36 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     width?: number;
     height?: number;
   }> = [];
-
+  let fallbackUsed = false;
+  const searchApiStartedAt = Date.now();
+  let searchApiMs = 0;
   try {
+    const searchApiCandidates = await fetchSearchApiImagesForWebsite({
+      websiteUrl: preflight.finalUrl,
+      companyName,
+    });
+    const selectedSearchApi = searchApiCandidates
+      .filter((candidate) => !isPlaceholderImageUrl(candidate.originalUrl))
+      .slice(0, 6);
+    imageSources = selectedSearchApi.map((candidate) => candidate.originalUrl);
+    chosenDebug = selectedSearchApi.map((candidate) => ({
+      url: candidate.originalUrl,
+      source: 'searchapi',
+      score: 0,
+      width: candidate.width,
+      height: candidate.height,
+    }));
+  } catch {
+    // fall back below
+  } finally {
+    searchApiMs = Date.now() - searchApiStartedAt;
+  }
+
+  if (!getEnv().SEARCHAPI_API_KEY?.trim() || imageSources.length < 4) {
+    fallbackUsed = true;
+  }
+
+  if (fallbackUsed) {
     const cached = await getCachedDomainMetadata(domain);
     const brand = await getCachedBrandKit(domain);
     let usedCachedImages = false;
@@ -163,13 +200,11 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     }
     if (brand?.logoUrl) logoUrl = brand.logoUrl;
     if (brand?.accentColor) accentColor = normalizeHexColor(brand.accentColor) ?? accentColor;
-  } catch {
-    // fall back to placeholders and deterministic defaults
   }
 
   imageSources = imageSources.filter((imageUrl) => !isPlaceholderImageUrl(imageUrl));
   imageSources = await headCheckCandidatesWithinBudget(imageSources, 2_000);
-  if (imageSources.length < 4) {
+  if (fallbackUsed && imageSources.length < 4) {
     const extraFallback = await getSearchFallbackCandidates({ query: companyName || domain, domain });
     const extraSources = await headCheckCandidatesWithinBudget(
       extraFallback.map((c) => c.url),
@@ -177,21 +212,49 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     );
     imageSources = selectBestImageCandidates([...imageSources, ...extraSources], 6);
   }
+  const downloadStartedAt = Date.now();
+  const downloaded = imageSources.length > 0
+    ? await downloadAndUploadToR2Concurrently({
+      projectId: project.id,
+      urls: imageSources,
+      keyPrefix: `projects/${project.id}/scraped-images`,
+      maxAssets: 6,
+      concurrency: 6,
+      totalBudgetMs: Math.max(4_000, requestBudgetMs - (Date.now() - startedAt)),
+      timeoutMsPerRequest: 2_000,
+      retries: 1,
+    })
+    : [];
+  const imageDownloadMs = Date.now() - downloadStartedAt;
+  const r2UploadMs = imageDownloadMs;
+
+  for (const asset of downloaded) {
+    await prisma.asset.create({
+      data: {
+        projectId: project.id,
+        type: 'image',
+        source: 'scrape',
+        originalUrl: `${asset.source}|${asset.sourceUrl}`,
+        r2Key: asset.r2Key,
+        mimeType: asset.mimeType,
+      },
+    });
+  }
+
+  imageSources = downloaded.map((entry) => entry.publicUrl);
+  if (imageSources.length < 6) {
+    imageSources = [...imageSources, ...fallbackImages.slice(0, 6 - imageSources.length)];
+  }
   if (imageSources.length === 0) imageSources = fallbackImages;
   if (chosenDebug.length === 0) {
-    chosenDebug = imageSources.slice(0, 6).map((imageUrl) => ({
-      url: imageUrl,
-      source: 'img',
-      score: 0,
+    chosenDebug = downloaded.slice(0, 6).map((entry) => ({
+      url: entry.sourceUrl,
+      source: entry.source,
+      score: entry.score ?? 0,
+      width: entry.width,
+      height: entry.height,
     }));
   }
-  const project = await prisma.project.create({
-    data: {
-      sourceType: 'url',
-      sourceValue: url,
-      specJson: {},
-    },
-  });
 
   const spec = await buildInitialProjectSpec({
     companyName: companyName || 'Website',
@@ -222,6 +285,11 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     projectId: project.id,
     domain,
     elapsedMs: Date.now() - startedAt,
+    searchApiMs,
+    imageDownloadMs,
+    r2UploadMs,
+    fallbackUsed,
+    selectedImageCount: downloaded.length,
     imageCount: spec.scenes.length,
     chosenImages: chosenDebug,
   });

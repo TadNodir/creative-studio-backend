@@ -4,6 +4,7 @@ import { makeRedisConnection } from '../lib/redis.js';
 import { ENRICHMENT_QUEUE_NAME, type EnrichmentQueueJob } from '../lib/queue.js';
 import { prisma } from '../lib/prisma.js';
 import { resolveBusiness } from '../services/business-resolver.js';
+import { fetchSearchApiImagesForWebsite } from '../services/searchApiImages.js';
 import {
   downloadAndUploadToR2Concurrently,
   extractDomain,
@@ -49,13 +50,42 @@ export function createEnrichmentWorker() {
           const domain = extractDomain(sourceValue);
           const cached = await getCachedDomainMetadata(domain);
           const brandCached = await getCachedBrandKit(domain);
+          const searchApiStartedAt = Date.now();
+          const searchApiCandidates = await fetchSearchApiImagesForWebsite({
+            websiteUrl: sourceValue,
+            companyName: spec.tracks.bottomBanner.companyName,
+          }).catch(() => []);
+          const searchApiMs = Date.now() - searchApiStartedAt;
+          const selectedSearchApi = searchApiCandidates
+            .filter((candidate) => !isPlaceholderImageUrl(candidate.originalUrl))
+            .map((candidate) => ({
+              url: candidate.originalUrl,
+              source: 'searchapi' as const,
+              score: 0,
+              width: candidate.width,
+              height: candidate.height,
+            }))
+            .slice(0, 6);
+          if (selectedSearchApi.length >= 4) {
+            candidates = selectBestImageCandidatesDetailed(
+              [...selectedSearchApi, ...candidates],
+              16,
+            ).filter((candidate) => !isPlaceholderImageUrl(candidate.url));
+          }
+          // eslint-disable-next-line no-console
+          console.log('[enrichment] searchapi', {
+            projectId,
+            searchApiMs,
+            selectedImageCount: selectedSearchApi.length,
+            fallbackUsed: selectedSearchApi.length < 4,
+          });
           if (cached) {
             candidates = selectBestImageCandidatesDetailed(
               [...(cached.scoredCandidates ?? []), ...cached.candidateImages, ...candidates],
               16,
             ).filter((c) => !isPlaceholderImageUrl(c.url));
           }
-          if (!cached || candidates.length < 4) {
+          if (selectedSearchApi.length < 4 && (!cached || candidates.length < 4)) {
             const { html, finalUrl } = await fetchHtmlWithBudget(sourceValue, 2_000);
             const parsed = extractOgAndJsonLd(html, finalUrl);
             candidates = selectBestImageCandidatesDetailed(

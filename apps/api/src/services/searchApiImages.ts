@@ -1,0 +1,175 @@
+import { getEnv } from '../env.js';
+import { assertSafeOutboundUrl, fetchWithRetry } from '../lib/http.js';
+import { extractDomain, normalizeHttpUrl } from './fast-generation.js';
+
+export type ImageCandidate = {
+  originalUrl: string;
+  thumbnailUrl?: string;
+  sourceTitle?: string;
+  sourceLink?: string;
+  width?: number;
+  height?: number;
+  provider: 'searchapi' | 'scrape';
+};
+
+const SEARCHAPI_TIMEOUT_MS = 3_500;
+
+export async function fetchSearchApiImagesForWebsite(input: {
+  websiteUrl: string;
+  companyName?: string;
+}): Promise<ImageCandidate[]> {
+  const apiKey = getEnv().SEARCHAPI_API_KEY?.trim();
+  if (!apiKey) return [];
+
+  const normalized = normalizeHttpUrl(input.websiteUrl);
+  const domain = extractDomain(normalized);
+  const query = buildBrandQuery({ websiteUrl: normalized, companyName: input.companyName });
+  if (!query) return [];
+
+  const requestUrl = new URL('https://www.searchapi.io/api/v1/search');
+  requestUrl.searchParams.set('engine', 'google_images');
+  requestUrl.searchParams.set('q', query);
+  requestUrl.searchParams.set('api_key', apiKey);
+
+  const response = await fetchWithRetry(requestUrl.toString(), {
+    timeoutMs: SEARCHAPI_TIMEOUT_MS,
+    retries: 0,
+  });
+  if (!response.ok) {
+    throw new Error(`SearchApi HTTP ${response.status}`);
+  }
+
+  const json = (await response.json()) as Record<string, unknown>;
+  const rawResults = readArrayField(json, ['image_results', 'images_results']);
+  const candidates: ImageCandidate[] = [];
+
+  for (const item of rawResults) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const originalUrl = pickString(row, ['original', 'original_image', 'image']);
+    if (!originalUrl || !/^https?:\/\//i.test(originalUrl)) continue;
+    if (shouldRejectImageRow(originalUrl, row)) continue;
+    try {
+      await assertSafeOutboundUrl(originalUrl);
+    } catch {
+      continue;
+    }
+
+    const candidate: ImageCandidate = {
+      originalUrl,
+      thumbnailUrl: pickString(row, ['thumbnail', 'thumbnail_url']) || undefined,
+      sourceTitle: pickString(row, ['title', 'source', 'domain']) || undefined,
+      sourceLink: pickString(row, ['link', 'source_link']) || undefined,
+      width: pickNumber(row, ['width', 'image_width']),
+      height: pickNumber(row, ['height', 'image_height']),
+      provider: 'searchapi',
+    };
+    candidates.push(candidate);
+    if (candidates.length >= 6) break;
+  }
+
+  // If query was too broad and we only got garbage, give one more constrained attempt.
+  if (candidates.length < 4 && domain) {
+    const retryUrl = new URL('https://www.searchapi.io/api/v1/search');
+    retryUrl.searchParams.set('engine', 'google_images');
+    retryUrl.searchParams.set('q', `${query} site:${domain}`);
+    retryUrl.searchParams.set('api_key', apiKey);
+    const retryRes = await fetchWithRetry(retryUrl.toString(), {
+      timeoutMs: SEARCHAPI_TIMEOUT_MS,
+      retries: 0,
+    }).catch(() => null);
+    if (retryRes?.ok) {
+      const retryJson = (await retryRes.json()) as Record<string, unknown>;
+      const retryRows = readArrayField(retryJson, ['image_results', 'images_results']);
+      for (const item of retryRows) {
+        if (candidates.length >= 6) break;
+        if (!item || typeof item !== 'object') continue;
+        const row = item as Record<string, unknown>;
+        const originalUrl = pickString(row, ['original', 'original_image', 'image']);
+        if (!originalUrl || !/^https?:\/\//i.test(originalUrl)) continue;
+        if (shouldRejectImageRow(originalUrl, row)) continue;
+        try {
+          await assertSafeOutboundUrl(originalUrl);
+        } catch {
+          continue;
+        }
+        candidates.push({
+          originalUrl,
+          thumbnailUrl: pickString(row, ['thumbnail', 'thumbnail_url']) || undefined,
+          sourceTitle: pickString(row, ['title', 'source', 'domain']) || undefined,
+          sourceLink: pickString(row, ['link', 'source_link']) || undefined,
+          width: pickNumber(row, ['width', 'image_width']),
+          height: pickNumber(row, ['height', 'image_height']),
+          provider: 'searchapi',
+        });
+      }
+    }
+  }
+
+  return candidates.slice(0, 6);
+}
+
+export function buildBrandQuery(input: { websiteUrl: string; companyName?: string }): string {
+  const fromCompany = cleanBrandText(input.companyName ?? '');
+  if (fromCompany) return fromCompany;
+
+  const hostname = extractDomain(input.websiteUrl).replace(/^www\./i, '');
+  const root = hostname.split('.')[0] || hostname;
+  if (!root) return hostname;
+  return cleanBrandText(root.replace(/[-_]+/g, ' ')) || hostname;
+}
+
+function cleanBrandText(value: string): string {
+  return String(value || '')
+    .replace(/https?:\/\//gi, ' ')
+    .replace(/[^\p{L}\p{N}\s.-]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function shouldRejectImageRow(url: string, row: Record<string, unknown>): boolean {
+  const lower = url.toLowerCase();
+  if (/(\.svg|\.gif)(\?|$)/i.test(lower)) return true;
+  if (/(logo|icon|favicon|sprite|thumb|thumbnail|avatar|pixel|tracking)/i.test(lower)) return true;
+
+  const width = pickNumber(row, ['width', 'image_width']);
+  const height = pickNumber(row, ['height', 'image_height']);
+  if (width && height) {
+    if (width < 360 || height < 220) return true;
+  } else {
+    const title = pickString(row, ['title'])?.toLowerCase() ?? '';
+    if (/logo|icon|favicon/.test(title)) return true;
+  }
+  return false;
+}
+
+function readArrayField(
+  input: Record<string, unknown>,
+  keys: string[],
+): Array<Record<string, unknown>> {
+  for (const key of keys) {
+    const value = input[key];
+    if (Array.isArray(value)) return value as Array<Record<string, unknown>>;
+  }
+  return [];
+}
+
+function pickString(input: Record<string, unknown>, keys: string[]): string | null {
+  for (const key of keys) {
+    const value = input[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return null;
+}
+
+function pickNumber(input: Record<string, unknown>, keys: string[]): number | undefined {
+  for (const key of keys) {
+    const value = input[key];
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) return Math.round(value);
+    if (typeof value === 'string') {
+      const parsed = Number.parseInt(value, 10);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  }
+  return undefined;
+}

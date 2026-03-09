@@ -24,7 +24,7 @@ export type ParsedMetadata = {
   candidateImages: string[];
 };
 
-export type ImageCandidateSource = 'og' | 'twitter' | 'jsonld' | 'img' | 'search_fallback';
+export type ImageCandidateSource = 'og' | 'twitter' | 'jsonld' | 'img' | 'search_fallback' | 'searchapi';
 
 export type ScoredImageCandidate = {
   url: string;
@@ -729,6 +729,7 @@ function scoreImageCandidate(candidate: {
   if (candidate.source === 'twitter') score += 105;
   if (candidate.source === 'jsonld') score += 95;
   if (candidate.source === 'search_fallback') score += 88;
+  if (candidate.source === 'searchapi') score += 112;
   if (candidate.source === 'img') score += 65;
   score += scoreImageUrl(candidate.url);
 

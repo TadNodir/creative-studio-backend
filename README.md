@@ -45,6 +45,7 @@ Copy `.env.example` to `.env` and fill values:
 - `REMOTION_SERVE_URL` (optional)
 - `PLAYWRIGHT_ENABLED` (optional, reserved)
 - `GOOGLE_PLACES_API_KEY` (optional)
+- `SEARCHAPI_API_KEY` (optional; enables SearchApi Google Images primary discovery for URL generation)
 - `OPENAI_API_KEY` (optional; enables AI script generation)
 - `OPENAI_MODEL` (optional; default `gpt-5-nano`)
 - `OPENAI_MODEL_FALLBACKS` (optional CSV; tried in order after `OPENAI_MODEL`)
@@ -185,11 +186,25 @@ Returns:
 
 Behavior:
 
-- Scrapes page metadata + image candidates
-- Downloads best images to R2 (best effort)
+- Uses SearchApi Google Images as the primary image discovery source (first 6 valid images)
+- Downloads selected images to R2 in parallel and builds scenes from R2 URLs
+- Falls back to the scraper pipeline when SearchApi is unavailable, times out, or returns too few valid images
 - Falls back to deterministic seeded placeholder images in R2
 - Creates `Project` + `Asset` rows
 - Enqueues preview render job
+
+## URL Image Ingestion (SearchApi Primary)
+
+- Why SearchApi is primary:
+  - Faster, more consistent brand image discovery than raw homepage scraping on modern JS-heavy sites.
+- When scraping fallback is used:
+  - `SEARCHAPI_API_KEY` is missing
+  - SearchApi request fails/times out
+  - SearchApi returns fewer than 4 valid images
+- Performance model:
+  - SearchApi call is first and time-bounded
+  - First 6 valid images are downloaded/uploaded in parallel
+  - Scraping runs only when needed, preserving fast-path generation latency
 
 ### 2) Generate from Business
 
