@@ -57,7 +57,7 @@ export async function downloadUrlToR2(
   url: string,
   keyPrefix: string,
   options: { maxBytes?: number; allowedMimePrefixes?: string[]; timeoutMs?: number; retries?: number } = {},
-): Promise<{ publicUrl: string; r2Key: string; mimeType: string; bytes: number }> {
+): Promise<{ publicUrl: string; r2Key: string; mimeType: string; bytes: number; contentHash: string }> {
   const response = await fetchWithRetry(url, {
     timeoutMs: options.timeoutMs ?? 15_000,
     retries: options.retries ?? 2,
@@ -72,6 +72,7 @@ export async function downloadUrlToR2(
 
   const maxBytes = options.maxBytes ?? 10 * 1024 * 1024;
   const buffer = await readResponseBufferLimited(response, maxBytes);
+  const contentHash = createHash('sha256').update(buffer).digest('hex');
   const headerContentType = response.headers.get('content-type')?.split(';')[0]?.trim();
   const mimeType = headerContentType || guessMimeTypeFromUrl(url);
   if (options.allowedMimePrefixes?.length) {
@@ -82,9 +83,9 @@ export async function downloadUrlToR2(
   }
   const ext = mimeTypeToExt(mimeType);
   const urlHash = createHash('sha1').update(url).digest('hex').slice(0, 10);
-  const r2Key = `${keyPrefix.replace(/\/$/, '')}/${urlHash}-${randomUUID()}${ext}`;
+  const r2Key = `${keyPrefix.replace(/\/$/, '')}/${urlHash}-${contentHash.slice(0, 12)}-${randomUUID()}${ext}`;
   const publicUrl = await uploadBufferToR2(buffer, r2Key, mimeType);
-  return { publicUrl, r2Key, mimeType, bytes: buffer.byteLength };
+  return { publicUrl, r2Key, mimeType, bytes: buffer.byteLength, contentHash };
 }
 
 export function mimeTypeToExt(mimeType: string): string {

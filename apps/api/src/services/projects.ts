@@ -20,6 +20,7 @@ import {
   getCachedBrandKit,
   getCachedDomainMetadata,
   getGenerationStatus,
+  getGenerationMeta,
   getSearchFallbackCandidates,
   isPlaceholderImageUrl,
   preflightUrl,
@@ -28,6 +29,7 @@ import {
   selectBestImageCandidates,
   setCachedBrandKit,
   setCachedDomainMetadata,
+  setGenerationMeta,
   setGenerationStatus,
   updateProjectSpecAtomic,
 } from './fast-generation.js';
@@ -88,7 +90,7 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
   let websiteUrl = preflight.finalUrl;
   let logoUrl = '';
   let accentColor = '#2563EB';
-  let imageSources: string[] = fallbackImages;
+  let imageSources: string[] = [];
   let chosenDebug: Array<{
     url: string;
     source: string;
@@ -106,7 +108,7 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     });
     const selectedSearchApi = searchApiCandidates
       .filter((candidate) => !isPlaceholderImageUrl(candidate.originalUrl))
-      .slice(0, 6);
+      .slice(0, 24);
     if (selectedSearchApi.length > 0) {
       imageSources = selectedSearchApi.map((candidate) => candidate.originalUrl);
       chosenDebug = selectedSearchApi.map((candidate) => ({
@@ -228,7 +230,7 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
       projectId: project.id,
       urls: imageSources,
       keyPrefix: `projects/${project.id}/scraped-images`,
-      maxAssets: 6,
+      maxAssets: 12,
       concurrency: 6,
       totalBudgetMs: Math.max(4_000, requestBudgetMs - (Date.now() - startedAt)),
       timeoutMsPerRequest: 2_000,
@@ -238,26 +240,12 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
   const imageDownloadMs = Date.now() - downloadStartedAt;
   const r2UploadMs = imageDownloadMs;
 
-  for (const asset of downloaded) {
-    await prisma.asset.create({
-      data: {
-        projectId: project.id,
-        type: 'image',
-        source: 'scrape',
-        originalUrl: `${asset.source}|${asset.sourceUrl}`,
-        r2Key: asset.r2Key,
-        mimeType: asset.mimeType,
-      },
-    });
-  }
-
-  imageSources = downloaded.map((entry) => entry.publicUrl);
-  if (imageSources.length < 6) {
-    imageSources = [...imageSources, ...fallbackImages.slice(0, 6 - imageSources.length)];
-  }
-  if (imageSources.length === 0) imageSources = fallbackImages;
+  const selectedAssets = downloaded
+    .filter((entry) => !isPlaceholderImageUrl(entry.publicUrl))
+    .slice(0, 6);
+  const selectedAssetIds: string[] = [];
   if (chosenDebug.length === 0) {
-    chosenDebug = downloaded.slice(0, 6).map((entry) => ({
+    chosenDebug = selectedAssets.map((entry) => ({
       url: entry.sourceUrl,
       source: entry.source,
       score: entry.score ?? 0,
@@ -266,23 +254,49 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     }));
   }
 
+  const selectedUrls = selectedAssets.map((entry) => entry.publicUrl);
+  const hasReadyRealImages = selectedUrls.length >= 6;
+  const imageUrlsForSpec = hasReadyRealImages
+    ? selectedUrls.slice(0, 6)
+    : [...selectedUrls, ...fallbackImages.slice(0, Math.max(0, 6 - selectedUrls.length))];
+
   const spec = await buildInitialProjectSpec({
     companyName: companyName || 'Business',
     address: businessAddress,
     phone: businessPhone,
     websiteUrl,
-    logoUrl: logoUrl || imageSources[0] || '',
-    imageUrls: imageSources.slice(0, 6),
+    logoUrl: logoUrl || selectedUrls[0] || '',
+    imageUrls: imageUrlsForSpec,
     sourceHint: preflight.finalUrl,
   });
   spec.tracks.bottomBanner.accentColor = accentColor;
   projectSpecSchema.parse(spec);
   await assertProjectSpecMediaUrlsSafe(spec);
 
+  for (const asset of selectedAssets) {
+    const created = await prisma.asset.create({
+      data: {
+        projectId: project.id,
+        type: 'image',
+        source: 'scrape',
+        originalUrl: `${asset.source}|${asset.sourceUrl}|${asset.contentHash ?? ''}`,
+        r2Key: asset.r2Key,
+        mimeType: asset.mimeType,
+      },
+      select: { id: true },
+    });
+    selectedAssetIds.push(created.id);
+  }
+
   await updateProjectSpecAtomic({
     projectId: project.id,
     spec,
-    generationStatus: 'draft',
+    generationStatus: hasReadyRealImages ? 'draft' : 'insufficient_assets',
+  });
+  await setGenerationMeta(project.id, {
+    realImageCount: selectedUrls.length,
+    selectedAssetIds,
+    fallbackUsed,
   });
   await setGenerationStatus(project.id, 'enriching');
   await enrichmentQueue.add(`enrich:url:${project.id}`, {
@@ -299,8 +313,10 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     imageDownloadMs,
     r2UploadMs,
     fallbackUsed,
-    selectedImageCount: downloaded.length,
+    selectedImageCount: selectedUrls.length,
     imageCount: spec.scenes.length,
+    selectedAssetIds,
+    generationStatus: hasReadyRealImages ? 'draft' : 'insufficient_assets',
     chosenImages: chosenDebug,
   });
 
@@ -344,16 +360,66 @@ export async function generateProjectFromBusiness(input: { query?: string; place
   });
 
   const fallbackImages = await getDeterministicPlaceholderImages(sourceValue, 6);
-  let imageSources = selectBestImageCandidates(result.resolved.photoUrls ?? [], 6);
+  let imageSources = selectBestImageCandidates(result.resolved.photoUrls ?? [], 36);
+  if (imageSources.length < 6 && result.resolved.websiteUrl?.trim()) {
+    try {
+      const searchApiWebsiteCandidates = await fetchSearchApiImagesForWebsite({
+        websiteUrl: result.resolved.websiteUrl,
+        companyName: result.resolved.companyName,
+      });
+      imageSources = selectBestImageCandidates([
+        ...imageSources,
+        ...searchApiWebsiteCandidates.map((candidate) => candidate.originalUrl),
+      ], 36);
+    } catch {
+      // best effort
+    }
+  }
   imageSources = await headCheckCandidatesWithinBudget(imageSources, 2_000);
+  const downloaded = imageSources.length > 0
+    ? await downloadAndUploadToR2Concurrently({
+      projectId: project.id,
+      urls: imageSources,
+      keyPrefix: `projects/${project.id}/places-images`,
+      maxAssets: 12,
+      concurrency: 6,
+      totalBudgetMs: 8_000,
+      timeoutMsPerRequest: 2_000,
+      retries: 1,
+    })
+    : [];
+  const selectedAssets = downloaded
+    .filter((asset) => !isPlaceholderImageUrl(asset.publicUrl))
+    .slice(0, 6);
+  const selectedUrls = selectedAssets.map((asset) => asset.publicUrl);
+  const selectedAssetIds: string[] = [];
+  for (const asset of selectedAssets) {
+    const created = await prisma.asset.create({
+      data: {
+        projectId: project.id,
+        type: 'image',
+        source: 'places',
+        originalUrl: `${asset.source}|${asset.sourceUrl}|${asset.contentHash ?? ''}`,
+        r2Key: asset.r2Key,
+        mimeType: asset.mimeType,
+      },
+      select: { id: true },
+    });
+    selectedAssetIds.push(created.id);
+  }
+
+  const hasReadyRealImages = selectedUrls.length >= 6;
+  const imageUrlsForSpec = hasReadyRealImages
+    ? selectedUrls.slice(0, 6)
+    : [...selectedUrls, ...fallbackImages.slice(0, Math.max(0, 6 - selectedUrls.length))];
 
   const spec = await buildInitialProjectSpec({
     companyName: result.resolved.companyName,
     address: result.resolved.address,
     phone: result.resolved.phone,
     websiteUrl: result.resolved.websiteUrl,
-    logoUrl: result.resolved.logoUrl ?? imageSources[0] ?? '',
-    imageUrls: imageSources.length > 0 ? imageSources : fallbackImages,
+    logoUrl: result.resolved.logoUrl ?? selectedUrls[0] ?? '',
+    imageUrls: imageUrlsForSpec,
     sourceHint: sourceValue,
   });
   projectSpecSchema.parse(spec);
@@ -361,7 +427,12 @@ export async function generateProjectFromBusiness(input: { query?: string; place
   await updateProjectSpecAtomic({
     projectId: project.id,
     spec,
-    generationStatus: 'draft',
+    generationStatus: hasReadyRealImages ? 'draft' : 'insufficient_assets',
+  });
+  await setGenerationMeta(project.id, {
+    realImageCount: selectedUrls.length,
+    selectedAssetIds,
+    fallbackUsed: selectedUrls.length < 6,
   });
   await setGenerationStatus(project.id, 'enriching');
   await enrichmentQueue.add(`enrich:business:${project.id}`, {
@@ -375,6 +446,9 @@ export async function generateProjectFromBusiness(input: { query?: string; place
     placeId: input.placeId ?? null,
     query: input.query ?? null,
     imageCount: spec.scenes.length,
+    realImageCount: selectedUrls.length,
+    selectedAssetIds,
+    generationStatus: hasReadyRealImages ? 'draft' : 'insufficient_assets',
   });
 
   const renderJobId = await createRenderJobAndQueue(project.id, 'preview');
@@ -401,10 +475,13 @@ export async function getProjectWithRelations(projectId: string) {
 }
 
 export async function getProjectGenerationStatus(projectId: string): Promise<{
-  generationStatus: 'draft' | 'enriching' | 'ready';
+  generationStatus: 'draft' | 'enriching' | 'ready' | 'insufficient_assets' | 'failed';
   lastUpdatedAt: string;
   voiceReady: boolean;
   imagesReady: boolean;
+  realImageCount: number;
+  selectedAssetIds: string[];
+  fallbackUsed: boolean;
 }> {
   const project = await prisma.project.findUnique({
     where: { id: projectId },
@@ -412,18 +489,25 @@ export async function getProjectGenerationStatus(projectId: string): Promise<{
   });
   if (!project) throw new AppError(404, 'Project not found');
   const status = await getGenerationStatus(projectId);
+  const meta = await getGenerationMeta(projectId);
   const parsed = projectSpecSchema.safeParse(project.specJson);
   const voiceReady = parsed.success
     ? !parsed.data.tracks.voice.enabled || Boolean(parsed.data.tracks.voice.ttsAssetUrl)
     : false;
-  const imagesReady = parsed.success
-    ? parsed.data.scenes.length > 0 && parsed.data.scenes.every((scene) => !isPlaceholderSceneUrl(scene.imageUrl))
-    : false;
+  const sceneReal = parsed.success
+    ? parsed.data.scenes.filter((scene) => !isPlaceholderSceneUrl(scene.imageUrl)).length
+    : 0;
+  const realImageCount = Math.max(sceneReal, meta?.realImageCount ?? 0);
+  const imagesReady = realImageCount >= 6;
+  const resolvedStatus = status ?? (imagesReady ? 'ready' : 'insufficient_assets');
   return {
-    generationStatus: status ?? 'ready',
+    generationStatus: resolvedStatus,
     lastUpdatedAt: project.updatedAt.toISOString(),
     voiceReady,
     imagesReady,
+    realImageCount,
+    selectedAssetIds: meta?.selectedAssetIds ?? [],
+    fallbackUsed: meta?.fallbackUsed ?? false,
   };
 }
 
@@ -753,5 +837,6 @@ function normalizeHexColor(input: string | undefined): string | undefined {
 
 function isPlaceholderSceneUrl(url: string): boolean {
   if (!url) return true;
-  return url.includes('/seed/placeholders/') || url.toLowerCase().includes('vibe%20studio%20placeholder');
+  const lower = url.toLowerCase();
+  return lower.includes('/seed/placeholders/') || lower.includes('vibe%20studio%20placeholder') || lower.includes('vibe studio placeholder');
 }

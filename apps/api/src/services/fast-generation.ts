@@ -4,7 +4,7 @@ import type { Prisma } from '@prisma/client';
 import { fetchWithRetry, assertSafeOutboundUrl } from '../lib/http.js';
 import { getEnv } from '../env.js';
 
-export type GenerationStatus = 'draft' | 'enriching' | 'ready';
+export type GenerationStatus = 'draft' | 'enriching' | 'ready' | 'insufficient_assets' | 'failed';
 
 export type ParsedMetadata = {
   title?: string;
@@ -39,6 +39,7 @@ export type DownloadedAsset = {
   publicUrl: string;
   r2Key: string;
   mimeType: string;
+  contentHash?: string;
   fromCache: boolean;
   source: ImageCandidateSource;
   score?: number;
@@ -326,10 +327,10 @@ export async function downloadAndUploadToR2Concurrently(input: {
   timeoutMsPerRequest?: number;
   retries?: number;
 }, deps?: {
-  getCachedAsset?: (key: string) => Promise<{ publicUrl: string; r2Key: string; mimeType: string } | null>;
+  getCachedAsset?: (key: string) => Promise<{ publicUrl: string; r2Key: string; mimeType: string; contentHash?: string } | null>;
   setCachedAsset?: (
     key: string,
-    value: { publicUrl: string; r2Key: string; mimeType: string },
+    value: { publicUrl: string; r2Key: string; mimeType: string; contentHash?: string },
     ttlSec: number,
   ) => Promise<void>;
   downloadAndUpload?: (
@@ -341,7 +342,7 @@ export async function downloadAndUploadToR2Concurrently(input: {
       timeoutMs: number;
       retries: number;
     },
-  ) => Promise<{ publicUrl: string; r2Key: string; mimeType: string }>;
+  ) => Promise<{ publicUrl: string; r2Key: string; mimeType: string; contentHash?: string }>;
 }): Promise<DownloadedAsset[]> {
   const startedAt = Date.now();
   const maxAssets = input.maxAssets ?? 12;
@@ -356,6 +357,7 @@ export async function downloadAndUploadToR2Concurrently(input: {
 
   const queue = [...urls];
   const results: DownloadedAsset[] = [];
+  const seenContentHashes = new Set<string>();
 
   async function worker() {
     while (queue.length > 0 && results.length < maxAssets) {
@@ -367,13 +369,18 @@ export async function downloadAndUploadToR2Concurrently(input: {
       const cacheKey = `asset:url:${hash}`;
       const cached = deps?.getCachedAsset
         ? await deps.getCachedAsset(cacheKey)
-        : await redisGetJson<{ publicUrl: string; r2Key: string; mimeType: string }>(cacheKey);
+        : await redisGetJson<{ publicUrl: string; r2Key: string; mimeType: string; contentHash?: string }>(cacheKey);
       if (cached?.publicUrl && cached?.r2Key && cached?.mimeType) {
+        if (cached.contentHash && seenContentHashes.has(cached.contentHash)) {
+          continue;
+        }
+        if (cached.contentHash) seenContentHashes.add(cached.contentHash);
         results.push({
           sourceUrl: url,
           publicUrl: cached.publicUrl,
           r2Key: cached.r2Key,
           mimeType: cached.mimeType,
+          contentHash: cached.contentHash,
           fromCache: true,
           source: candidate.source,
           score: candidate.score,
@@ -394,17 +401,23 @@ export async function downloadAndUploadToR2Concurrently(input: {
           publicUrl: uploaded.publicUrl,
           r2Key: uploaded.r2Key,
           mimeType: uploaded.mimeType,
+          contentHash: uploaded.contentHash,
         };
         if (deps?.setCachedAsset) {
           await deps.setCachedAsset(cacheKey, cacheValue, ASSET_CACHE_TTL_SEC);
         } else {
           await redisSetJson(cacheKey, cacheValue, ASSET_CACHE_TTL_SEC);
         }
+        if (uploaded.contentHash && seenContentHashes.has(uploaded.contentHash)) {
+          continue;
+        }
+        if (uploaded.contentHash) seenContentHashes.add(uploaded.contentHash);
         results.push({
           sourceUrl: url,
           publicUrl: uploaded.publicUrl,
           r2Key: uploaded.r2Key,
           mimeType: uploaded.mimeType,
+          contentHash: uploaded.contentHash,
           fromCache: false,
           source: candidate.source,
           score: candidate.score,
@@ -454,8 +467,30 @@ export async function setGenerationStatus(projectId: string, status: GenerationS
 export async function getGenerationStatus(projectId: string): Promise<GenerationStatus | null> {
   const redisConnection = await getRedisConnection();
   const value = await redisConnection.get(`project:status:${projectId}`);
-  if (value === 'draft' || value === 'enriching' || value === 'ready') return value;
+  if (value === 'draft' || value === 'enriching' || value === 'ready' || value === 'insufficient_assets' || value === 'failed') {
+    return value;
+  }
   return null;
+}
+
+export async function setGenerationMeta(projectId: string, meta: {
+  realImageCount: number;
+  selectedAssetIds: string[];
+  fallbackUsed: boolean;
+}): Promise<void> {
+  await redisSetJson(`project:meta:${projectId}`, meta, DOMAIN_CACHE_TTL_SEC);
+}
+
+export async function getGenerationMeta(projectId: string): Promise<{
+  realImageCount: number;
+  selectedAssetIds: string[];
+  fallbackUsed: boolean;
+} | null> {
+  return redisGetJson<{
+    realImageCount: number;
+    selectedAssetIds: string[];
+    fallbackUsed: boolean;
+  }>(`project:meta:${projectId}`);
 }
 
 export async function getCachedDomainMetadata(domain: string): Promise<ParsedMetadata | null> {

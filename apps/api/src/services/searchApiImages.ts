@@ -23,92 +23,83 @@ export async function fetchSearchApiImagesForWebsite(input: {
 
   const normalized = normalizeHttpUrl(input.websiteUrl);
   const domain = extractDomain(normalized);
-  const query = buildBrandQuery({ websiteUrl: normalized, companyName: input.companyName });
-  if (!query) return [];
+  const queries = buildSearchQueries({ websiteUrl: normalized, companyName: input.companyName });
+  if (queries.length === 0) return [];
 
-  const requestUrl = new URL('https://www.searchapi.io/api/v1/search');
-  requestUrl.searchParams.set('engine', 'google_images');
-  requestUrl.searchParams.set('q', query);
-  requestUrl.searchParams.set('api_key', apiKey);
+  const startedAt = Date.now();
+  const env = getEnv();
+  const queryJobs = queries.map(async (query) => {
+    const requestUrl = new URL('https://www.searchapi.io/api/v1/search');
+    requestUrl.searchParams.set('engine', 'google_images');
+    requestUrl.searchParams.set('q', query);
+    requestUrl.searchParams.set('api_key', apiKey);
+    requestUrl.searchParams.set('size', 'large');
+    requestUrl.searchParams.set('filter', '1');
+    requestUrl.searchParams.set('safe', env.SEARCHAPI_SAFE?.trim() || 'active');
+    if (env.SEARCHAPI_GL?.trim()) requestUrl.searchParams.set('gl', env.SEARCHAPI_GL.trim());
+    if (env.SEARCHAPI_HL?.trim()) requestUrl.searchParams.set('hl', env.SEARCHAPI_HL.trim());
 
-  const response = await fetchWithRetry(requestUrl.toString(), {
-    timeoutMs: SEARCHAPI_TIMEOUT_MS,
-    retries: 0,
-  });
-  if (!response.ok) {
-    throw new Error(`SearchApi HTTP ${response.status}`);
-  }
-
-  const json = (await response.json()) as Record<string, unknown>;
-  const rawResults = readImageRows(json);
-  const candidates: ImageCandidate[] = [];
-
-  for (const item of rawResults) {
-    if (!item || typeof item !== 'object') continue;
-    const row = item as Record<string, unknown>;
-    const originalUrl = pickImageUrl(row);
-    if (!originalUrl || !/^https?:\/\//i.test(originalUrl)) continue;
-    if (shouldRejectImageRow(originalUrl, row)) continue;
-    if (isLikelyUnsafeImageUrl(originalUrl)) continue;
-
-    const candidate: ImageCandidate = {
-      originalUrl,
-      thumbnailUrl: pickString(row, ['thumbnail', 'thumbnail_url', 'thumbnail_image']) || undefined,
-      sourceTitle: pickString(row, ['title', 'source', 'domain']) || undefined,
-      sourceLink: pickString(row, ['link', 'source_link', 'source']) || undefined,
-      width: pickNumber(row, ['width', 'image_width', 'original_width']),
-      height: pickNumber(row, ['height', 'image_height', 'original_height']),
-      provider: 'searchapi',
-    };
-    candidates.push(candidate);
-    if (candidates.length >= 6) break;
-  }
-
-  // If query was too broad and we only got garbage, give one more constrained attempt.
-  if (candidates.length < 4 && domain) {
-    const retryUrl = new URL('https://www.searchapi.io/api/v1/search');
-    retryUrl.searchParams.set('engine', 'google_images');
-    retryUrl.searchParams.set('q', `${query} site:${domain}`);
-    retryUrl.searchParams.set('api_key', apiKey);
-    const retryRes = await fetchWithRetry(retryUrl.toString(), {
+    const response = await fetchWithRetry(requestUrl.toString(), {
       timeoutMs: SEARCHAPI_TIMEOUT_MS,
       retries: 0,
     }).catch(() => null);
-    if (retryRes?.ok) {
-      const retryJson = (await retryRes.json()) as Record<string, unknown>;
-      const retryRows = readImageRows(retryJson);
-      for (const item of retryRows) {
-        if (candidates.length >= 6) break;
-        if (!item || typeof item !== 'object') continue;
-        const row = item as Record<string, unknown>;
-        const originalUrl = pickImageUrl(row);
-        if (!originalUrl || !/^https?:\/\//i.test(originalUrl)) continue;
-        if (shouldRejectImageRow(originalUrl, row)) continue;
-        if (isLikelyUnsafeImageUrl(originalUrl)) continue;
-        candidates.push({
-          originalUrl,
-          thumbnailUrl: pickString(row, ['thumbnail', 'thumbnail_url', 'thumbnail_image']) || undefined,
-          sourceTitle: pickString(row, ['title', 'source', 'domain']) || undefined,
-          sourceLink: pickString(row, ['link', 'source_link', 'source']) || undefined,
-          width: pickNumber(row, ['width', 'image_width', 'original_width']),
-          height: pickNumber(row, ['height', 'image_height', 'original_height']),
-          provider: 'searchapi',
-        });
-      }
-    }
-  }
+    if (!response?.ok) return { query, candidates: [] as ImageCandidate[] };
+    const json = (await response.json()) as Record<string, unknown>;
+    const rows = readImageRows(json);
+    const parsed = rows
+      .map((item) => toCandidate(item, domain))
+      .filter((item): item is ImageCandidate => Boolean(item))
+      .slice(0, 12);
+    return { query, candidates: parsed };
+  });
 
-  return candidates.slice(0, 6);
+  const batches = await Promise.all(queryJobs);
+  const pooled = batches.flatMap((batch) => batch.candidates);
+  const deduped = dedupeAndRankCandidates(pooled, domain).slice(0, 30);
+  // eslint-disable-next-line no-console
+  console.info('[searchapi] url candidates', {
+    domain,
+    searchQueries: queries,
+    candidatesByQuery: batches.map((b) => ({ query: b.query, count: b.candidates.length })),
+    selected: deduped.slice(0, 12).map((d) => ({ url: d.originalUrl, width: d.width, height: d.height })),
+    totalAcquisitionMs: Date.now() - startedAt,
+  });
+  return deduped.slice(0, 24);
 }
 
 export function buildBrandQuery(input: { websiteUrl: string; companyName?: string }): string {
-  const fromCompany = cleanBrandText(input.companyName ?? '');
+  const fromCompany = cleanBrandText(deriveBrandFromUrl(input.companyName ?? ''));
   if (fromCompany) return fromCompany;
 
   const hostname = extractDomain(input.websiteUrl).replace(/^www\./i, '');
   const root = hostname.split('.')[0] || hostname;
   if (!root) return hostname;
   return cleanBrandText(root.replace(/[-_]+/g, ' ')) || hostname;
+}
+
+export function deriveBrandFromUrl(websiteUrl: string): string {
+  const normalized = normalizeHttpUrl(websiteUrl);
+  const hostname = extractDomain(normalized).replace(/^www\./i, '');
+  const root = hostname.split('.')[0] || hostname;
+  return cleanBrandText(root.replace(/[-_]+/g, ' ')) || hostname;
+}
+
+export function buildSearchQueries(input: { websiteUrl: string; companyName?: string }): string[] {
+  const normalized = normalizeHttpUrl(input.websiteUrl);
+  const domain = extractDomain(normalized).replace(/^www\./i, '');
+  const brand = buildBrandQuery(input) || deriveBrandFromUrl(normalized) || domain;
+  const raw = [
+    `${brand} products -logo -icon`,
+    `${brand} facility OR headquarters OR campus -logo`,
+    `${brand} manufacturing OR factory OR warehouse -logo`,
+    `site:${domain} ${brand} -logo -icon`,
+  ];
+  const unique = new Set<string>();
+  for (const query of raw) {
+    const q = query.replace(/\s+/g, ' ').trim();
+    if (q) unique.add(q);
+  }
+  return [...unique];
 }
 
 function cleanBrandText(value: string): string {
@@ -121,18 +112,105 @@ function cleanBrandText(value: string): string {
 
 function shouldRejectImageRow(url: string, row: Record<string, unknown>): boolean {
   const lower = url.toLowerCase();
+  const title = pickString(row, ['title'])?.toLowerCase() ?? '';
+  const sourceName = pickString((row.source as Record<string, unknown>) ?? {}, ['name'])?.toLowerCase() ?? '';
   if (/(\.svg|\.gif)(\?|$)/i.test(lower)) return true;
   if (/(sprite|pixel|tracking|spacer)/i.test(lower)) return true;
+  if (/(logo|icon|favicon|app icon|brandmark|wordmark)/i.test(`${lower} ${title} ${sourceName}`)) return true;
 
   const width = pickNumber(row, ['width', 'image_width', 'original_width']);
   const height = pickNumber(row, ['height', 'image_height', 'original_height']);
   if (width && height) {
     if (width < 220 || height < 160) return true;
+    const ratio = width / height;
+    if (Math.abs(ratio - 1) < 0.08 && width <= 800 && height <= 800) return true;
   } else {
-    const title = pickString(row, ['title'])?.toLowerCase() ?? '';
     if (/favicon/.test(title)) return true;
   }
   return false;
+}
+
+function toCandidate(input: unknown, domain: string): ImageCandidate | null {
+  if (!input || typeof input !== 'object') return null;
+  const row = input as Record<string, unknown>;
+  const originalUrl = pickImageUrl(row);
+  if (!originalUrl || !/^https?:\/\//i.test(originalUrl)) return null;
+  if (shouldRejectImageRow(originalUrl, row)) return null;
+  if (isLikelyUnsafeImageUrl(originalUrl)) return null;
+  const sourceTitle =
+    pickString(row, ['title']) ||
+    pickString((row.source as Record<string, unknown>) ?? {}, ['name']) ||
+    undefined;
+  const sourceLink =
+    pickString((row.source as Record<string, unknown>) ?? {}, ['link']) ||
+    pickString(row, ['link', 'source_link']) ||
+    undefined;
+  const width =
+    pickNumber(row, ['width', 'image_width', 'original_width']) ||
+    pickNumber((row.original as Record<string, unknown>) ?? {}, ['width']);
+  const height =
+    pickNumber(row, ['height', 'image_height', 'original_height']) ||
+    pickNumber((row.original as Record<string, unknown>) ?? {}, ['height']);
+  const thumbnail =
+    pickString(row, ['thumbnail', 'thumbnail_url', 'thumbnail_image']) ||
+    pickString((row.thumbnail as Record<string, unknown>) ?? {}, ['link']) ||
+    undefined;
+
+  return {
+    originalUrl,
+    thumbnailUrl: thumbnail,
+    sourceTitle,
+    sourceLink,
+    width,
+    height,
+    provider: 'searchapi',
+  };
+}
+
+function dedupeAndRankCandidates(candidates: ImageCandidate[], domain: string): ImageCandidate[] {
+  const seen = new Set<string>();
+  const scored = candidates.map((candidate) => {
+    const key = normalizeForDedup(candidate.originalUrl);
+    if (seen.has(key)) return { candidate, score: -9999 };
+    seen.add(key);
+    let score = 0;
+    const url = candidate.originalUrl.toLowerCase();
+    const title = (candidate.sourceTitle || '').toLowerCase();
+    const sourceLink = (candidate.sourceLink || '').toLowerCase();
+    const w = candidate.width ?? 0;
+    const h = candidate.height ?? 0;
+    if (sourceLink.includes(domain) || url.includes(domain)) score += 30;
+    if (w >= 1400 || h >= 1400) score += 18;
+    if (w >= 1000 || h >= 1000) score += 10;
+    if (w > 0 && h > 0) {
+      const ratio = w / h;
+      if (ratio >= 1.1 && ratio <= 2.4) score += 10;
+      if (Math.abs(ratio - 1) < 0.1) score -= 8;
+    }
+    if (/(logo|icon|favicon|brand mark|symbol)/i.test(`${url} ${title}`)) score -= 50;
+    if (/products?|showroom|factory|plant|campus|office|store/.test(`${url} ${title}`)) score += 8;
+    return { candidate, score };
+  });
+  return scored
+    .filter((item) => item.score > -1000)
+    .sort((a, b) => b.score - a.score)
+    .map((item) => item.candidate);
+}
+
+function normalizeForDedup(url: string): string {
+  try {
+    const u = new URL(url);
+    u.hash = '';
+    const keep = new URLSearchParams();
+    for (const key of ['w', 'h', 'width', 'height']) {
+      const value = u.searchParams.get(key);
+      if (value) keep.set(key, value);
+    }
+    u.search = keep.toString();
+    return u.toString();
+  } catch {
+    return url;
+  }
 }
 
 function isLikelyUnsafeImageUrl(url: string): boolean {

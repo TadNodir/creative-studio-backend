@@ -17,6 +17,7 @@ import {
   selectBestImageCandidatesDetailed,
   setCachedBrandKit,
   setCachedDomainMetadata,
+  setGenerationMeta,
   setGenerationStatus,
   updateProjectSpecAtomic,
 } from '../services/fast-generation.js';
@@ -40,10 +41,11 @@ export function createEnrichmentWorker() {
 
       let candidates = selectBestImageCandidatesDetailed(
         spec.scenes.map((s) => s.imageUrl).filter(Boolean),
-        16,
+        24,
       ).filter((c) => !isPlaceholderImageUrl(c.url));
       let brandLogo = spec.tracks.bottomBanner.logoUrl;
       let accentColor = spec.tracks.bottomBanner.accentColor;
+      let fallbackUsed = false;
 
       if (sourceType === 'url') {
         try {
@@ -65,32 +67,33 @@ export function createEnrichmentWorker() {
               width: candidate.width,
               height: candidate.height,
             }))
-            .slice(0, 6);
+            .slice(0, 24);
           if (selectedSearchApi.length >= 4) {
             candidates = selectBestImageCandidatesDetailed(
               [...selectedSearchApi, ...candidates],
-              16,
+              24,
             ).filter((candidate) => !isPlaceholderImageUrl(candidate.url));
           }
+          fallbackUsed = selectedSearchApi.length < 4;
           // eslint-disable-next-line no-console
           console.log('[enrichment] searchapi', {
             projectId,
             searchApiMs,
             selectedImageCount: selectedSearchApi.length,
-            fallbackUsed: selectedSearchApi.length < 4,
+            fallbackUsed,
           });
           if (cached) {
             candidates = selectBestImageCandidatesDetailed(
               [...(cached.scoredCandidates ?? []), ...cached.candidateImages, ...candidates],
-              16,
+              24,
             ).filter((c) => !isPlaceholderImageUrl(c.url));
           }
-          if (selectedSearchApi.length < 4 && (!cached || candidates.length < 4)) {
+          if (selectedSearchApi.length < 4 && (!cached || candidates.length < 6)) {
             const { html, finalUrl } = await fetchHtmlWithBudget(sourceValue, 2_000);
             const parsed = extractOgAndJsonLd(html, finalUrl);
             candidates = selectBestImageCandidatesDetailed(
               [...parsed.scoredCandidates, ...candidates],
-              16,
+              24,
             );
             const searchFallback = await getSearchFallbackCandidates({
               query: parsed.businessName || parsed.title || domain,
@@ -98,9 +101,9 @@ export function createEnrichmentWorker() {
             });
             candidates = selectBestImageCandidatesDetailed(
               [...candidates, ...searchFallback],
-              16,
+              24,
             ).filter((c) => !isPlaceholderImageUrl(c.url));
-            if (candidates.length < 4) {
+            if (candidates.length < 6) {
               try {
                 const business = await resolveBusiness({
                   query: `${parsed.businessName || parsed.title || domain} ${domain}`.trim(),
@@ -108,7 +111,7 @@ export function createEnrichmentWorker() {
                 if (business.resolved?.photoUrls?.length) {
                   candidates = selectBestImageCandidatesDetailed(
                     [...candidates, ...business.resolved.photoUrls],
-                    16,
+                    24,
                   ).filter((c) => !isPlaceholderImageUrl(c.url));
                 }
               } catch {
@@ -129,7 +132,7 @@ export function createEnrichmentWorker() {
           if (brandCached?.logoUrl) brandLogo = brandCached.logoUrl;
           if (brandCached?.accentColor) accentColor = brandCached.accentColor;
         } catch {
-          // best effort
+          fallbackUsed = true;
         }
       } else {
         try {
@@ -141,11 +144,30 @@ export function createEnrichmentWorker() {
           if (business.resolved?.photoUrls?.length) {
             candidates = selectBestImageCandidatesDetailed(
               [...business.resolved.photoUrls, ...candidates],
-              16,
+              24,
             ).filter((c) => !isPlaceholderImageUrl(c.url));
           }
+          if (candidates.length < 6 && business.resolved?.websiteUrl?.trim()) {
+            const websiteCandidates = await fetchSearchApiImagesForWebsite({
+              websiteUrl: business.resolved.websiteUrl,
+              companyName: business.resolved.companyName,
+            }).catch(() => []);
+            if (websiteCandidates.length > 0) {
+              fallbackUsed = true;
+              candidates = selectBestImageCandidatesDetailed([
+                ...candidates,
+                ...websiteCandidates.map((candidate) => ({
+                  url: candidate.originalUrl,
+                  source: 'searchapi' as const,
+                  score: 0,
+                  width: candidate.width,
+                  height: candidate.height,
+                })),
+              ], 24).filter((c) => !isPlaceholderImageUrl(c.url));
+            }
+          }
         } catch {
-          // best effort
+          fallbackUsed = true;
         }
       }
 
@@ -160,12 +182,19 @@ export function createEnrichmentWorker() {
         retries: 1,
       });
 
-      if (downloaded.length > 0) {
-        const chosen = downloaded.slice(0, Math.min(6, downloaded.length));
-        spec.scenes = spec.scenes.map((scene, idx) => ({
-          ...scene,
-          imageUrl: chosen[idx % chosen.length]!.publicUrl,
-        }));
+      const chosen = downloaded
+        .filter((asset) => !isPlaceholderImageUrl(asset.publicUrl))
+        .slice(0, 6);
+      const selectedAssetIds: string[] = [];
+
+      if (chosen.length > 0) {
+        spec.scenes = spec.scenes.map((scene, idx) => {
+          if (!chosen[idx]) return scene;
+          return {
+            ...scene,
+            imageUrl: chosen[idx]!.publicUrl,
+          };
+        });
         // eslint-disable-next-line no-console
         console.log('[enrichment] chosenImages', chosen.map((c) => ({
           url: c.sourceUrl,
@@ -175,17 +204,25 @@ export function createEnrichmentWorker() {
           height: c.height,
         })));
         for (const asset of chosen) {
-          await prisma.asset.create({
+          const created = await prisma.asset.create({
             data: {
               projectId,
               type: 'image',
               source: sourceType === 'url' ? 'scrape' : 'places',
-              originalUrl: `${asset.source}|${asset.sourceUrl}`,
+              originalUrl: `${asset.source}|${asset.sourceUrl}|${asset.contentHash ?? ''}`,
               r2Key: asset.r2Key,
               mimeType: asset.mimeType,
             },
+            select: { id: true },
           });
+          selectedAssetIds.push(created.id);
         }
+
+        await setGenerationMeta(projectId, {
+          realImageCount: chosen.length,
+          selectedAssetIds,
+          fallbackUsed,
+        });
       }
 
       if (brandLogo) {
@@ -200,12 +237,18 @@ export function createEnrichmentWorker() {
         await updateProjectSpecAtomic({
           projectId,
           spec,
-          generationStatus: 'ready',
+          generationStatus: chosen.length >= 6 ? 'ready' : 'insufficient_assets',
         });
         // eslint-disable-next-line no-console
-        console.log('[enrichment] job:done', { projectId });
+        console.log('[enrichment] job:done', {
+          projectId,
+          realImageCount: chosen.length,
+          fallbackUsed,
+          selectedAssetIds,
+          generationStatus: chosen.length >= 6 ? 'ready' : 'insufficient_assets',
+        });
       } catch (error) {
-        await setGenerationStatus(projectId, 'ready');
+        await setGenerationStatus(projectId, 'failed');
         throw error;
       }
     },
