@@ -112,16 +112,17 @@ export function createVoiceWorker() {
 
 function normalizeCompanyName(value: string | undefined): string {
   const raw = (value || '').trim();
-  if (!raw) return '';
+  if (!raw) return 'this business';
   const withoutProto = raw.replace(/^https?:\/\//i, '');
   const withoutWww = withoutProto.replace(/^www\./i, '');
   const hostLike = withoutWww.replace(/\/.*$/, '');
   const root = hostLike.split('.')[0] || hostLike;
-  return root
+  const cleaned = root
     .replace(/[-_]+/g, ' ')
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+  return cleaned || 'this business';
 }
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {

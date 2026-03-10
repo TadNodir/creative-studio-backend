@@ -460,17 +460,33 @@ export async function updateProjectSpecAtomic(input: {
 }
 
 export async function setGenerationStatus(projectId: string, status: GenerationStatus): Promise<void> {
-  const redisConnection = await getRedisConnection();
-  await redisConnection.set(`project:status:${projectId}`, status, 'EX', DOMAIN_CACHE_TTL_SEC);
+  try {
+    const redisConnection = await getRedisConnection();
+    await redisConnection.set(`project:status:${projectId}`, status, 'EX', DOMAIN_CACHE_TTL_SEC);
+  } catch (error) {
+    console.warn('[generation] setGenerationStatus failed', {
+      projectId,
+      status,
+      message: error instanceof Error ? error.message : 'unknown redis error',
+    });
+  }
 }
 
 export async function getGenerationStatus(projectId: string): Promise<GenerationStatus | null> {
-  const redisConnection = await getRedisConnection();
-  const value = await redisConnection.get(`project:status:${projectId}`);
-  if (value === 'draft' || value === 'enriching' || value === 'ready' || value === 'insufficient_assets' || value === 'failed') {
-    return value;
+  try {
+    const redisConnection = await getRedisConnection();
+    const value = await redisConnection.get(`project:status:${projectId}`);
+    if (value === 'draft' || value === 'enriching' || value === 'ready' || value === 'insufficient_assets' || value === 'failed') {
+      return value;
+    }
+    return null;
+  } catch (error) {
+    console.warn('[generation] getGenerationStatus failed', {
+      projectId,
+      message: error instanceof Error ? error.message : 'unknown redis error',
+    });
+    return null;
   }
-  return null;
 }
 
 export async function setGenerationMeta(projectId: string, meta: {
@@ -478,7 +494,14 @@ export async function setGenerationMeta(projectId: string, meta: {
   selectedAssetIds: string[];
   fallbackUsed: boolean;
 }): Promise<void> {
-  await redisSetJson(`project:meta:${projectId}`, meta, DOMAIN_CACHE_TTL_SEC);
+  try {
+    await redisSetJson(`project:meta:${projectId}`, meta, DOMAIN_CACHE_TTL_SEC);
+  } catch (error) {
+    console.warn('[generation] setGenerationMeta failed', {
+      projectId,
+      message: error instanceof Error ? error.message : 'unknown redis error',
+    });
+  }
 }
 
 export async function getGenerationMeta(projectId: string): Promise<{
@@ -486,11 +509,19 @@ export async function getGenerationMeta(projectId: string): Promise<{
   selectedAssetIds: string[];
   fallbackUsed: boolean;
 } | null> {
-  return redisGetJson<{
-    realImageCount: number;
-    selectedAssetIds: string[];
-    fallbackUsed: boolean;
-  }>(`project:meta:${projectId}`);
+  try {
+    return await redisGetJson<{
+      realImageCount: number;
+      selectedAssetIds: string[];
+      fallbackUsed: boolean;
+    }>(`project:meta:${projectId}`);
+  } catch (error) {
+    console.warn('[generation] getGenerationMeta failed', {
+      projectId,
+      message: error instanceof Error ? error.message : 'unknown redis error',
+    });
+    return null;
+  }
 }
 
 export async function getCachedDomainMetadata(domain: string): Promise<ParsedMetadata | null> {

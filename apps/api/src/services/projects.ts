@@ -40,6 +40,22 @@ import {
   synthesizeVoiceWithElevenLabs,
 } from './ai-voice.js';
 
+function collectSearchApiCandidateUrls(
+  candidates: Array<{ originalUrl: string; thumbnailUrl?: string }>,
+  max = 48,
+): string[] {
+  const unique = new Set<string>();
+  for (const candidate of candidates) {
+    const values = [candidate.originalUrl, candidate.thumbnailUrl].filter(Boolean) as string[];
+    for (const value of values) {
+      if (isPlaceholderImageUrl(value)) continue;
+      unique.add(value);
+      if (unique.size >= max) return [...unique];
+    }
+  }
+  return [...unique];
+}
+
 export async function generateProjectFromUrl(url: string): Promise<{ projectId: string; spec: ProjectSpec }> {
   const startedAt = Date.now();
   const requestBudgetMs = 11_000;
@@ -106,13 +122,12 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
       websiteUrl: preflight.finalUrl,
       companyName,
     });
-    const selectedSearchApi = searchApiCandidates
-      .filter((candidate) => !isPlaceholderImageUrl(candidate.originalUrl))
-      .slice(0, 24);
-    if (selectedSearchApi.length > 0) {
-      imageSources = selectedSearchApi.map((candidate) => candidate.originalUrl);
+    const selectedSearchApi = searchApiCandidates.slice(0, 24);
+    const selectedSearchApiUrls = collectSearchApiCandidateUrls(selectedSearchApi, 48);
+    if (selectedSearchApiUrls.length > 0) {
+      imageSources = selectedSearchApiUrls;
       chosenDebug = selectedSearchApi.map((candidate) => ({
-        url: candidate.originalUrl,
+        url: candidate.originalUrl || candidate.thumbnailUrl || '',
         source: 'searchapi',
         score: 0,
         width: candidate.width,
@@ -362,18 +377,19 @@ export async function generateProjectFromBusiness(input: { query?: string; place
   const fallbackImages = await getDeterministicPlaceholderImages(sourceValue, 6);
   let imageSources = selectBestImageCandidates(result.resolved.photoUrls ?? [], 36);
   if (imageSources.length < 6 && result.resolved.websiteUrl?.trim()) {
-    try {
-      const searchApiWebsiteCandidates = await fetchSearchApiImagesForWebsite({
-        websiteUrl: result.resolved.websiteUrl,
-        companyName: result.resolved.companyName,
-      });
-      imageSources = selectBestImageCandidates([
-        ...imageSources,
-        ...searchApiWebsiteCandidates.map((candidate) => candidate.originalUrl),
-      ], 36);
-    } catch {
-      // best effort
-    }
+      try {
+        const searchApiWebsiteCandidates = await fetchSearchApiImagesForWebsite({
+          websiteUrl: result.resolved.websiteUrl,
+          companyName: result.resolved.companyName,
+        });
+        const searchApiWebsiteUrls = collectSearchApiCandidateUrls(searchApiWebsiteCandidates, 48);
+        imageSources = selectBestImageCandidates([
+          ...imageSources,
+          ...searchApiWebsiteUrls,
+        ], 36);
+      } catch {
+        // best effort
+      }
   }
   imageSources = await headCheckCandidatesWithinBudget(imageSources, 2_000);
   const downloaded = imageSources.length > 0
@@ -500,8 +516,16 @@ export async function getProjectGenerationStatus(projectId: string): Promise<{
   const realImageCount = Math.max(sceneReal, meta?.realImageCount ?? 0);
   const imagesReady = realImageCount >= 6;
   const resolvedStatus = status ?? (imagesReady ? 'ready' : 'insufficient_assets');
+  const effectiveStatus: 'draft' | 'enriching' | 'ready' | 'insufficient_assets' | 'failed' =
+    resolvedStatus === 'failed'
+      ? 'failed'
+      : imagesReady && voiceReady
+      ? 'ready'
+      : resolvedStatus === 'ready'
+      ? 'enriching'
+      : resolvedStatus;
   return {
-    generationStatus: resolvedStatus,
+    generationStatus: effectiveStatus,
     lastUpdatedAt: project.updatedAt.toISOString(),
     voiceReady,
     imagesReady,

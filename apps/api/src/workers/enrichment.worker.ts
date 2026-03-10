@@ -22,6 +22,22 @@ import {
   updateProjectSpecAtomic,
 } from '../services/fast-generation.js';
 
+function collectSearchApiCandidateUrls(
+  candidates: Array<{ originalUrl: string; thumbnailUrl?: string }>,
+  max = 48,
+): string[] {
+  const unique = new Set<string>();
+  for (const candidate of candidates) {
+    const values = [candidate.originalUrl, candidate.thumbnailUrl].filter(Boolean) as string[];
+    for (const value of values) {
+      if (isPlaceholderImageUrl(value)) continue;
+      unique.add(value);
+      if (unique.size >= max) return [...unique];
+    }
+  }
+  return [...unique];
+}
+
 export function createEnrichmentWorker() {
   const worker = new Worker<EnrichmentQueueJob>(
     ENRICHMENT_QUEUE_NAME,
@@ -57,15 +73,13 @@ export function createEnrichmentWorker() {
             websiteUrl: sourceValue,
             companyName: spec.tracks.bottomBanner.companyName,
           }).catch(() => []);
+          const searchApiCandidateUrls = collectSearchApiCandidateUrls(searchApiCandidates, 48);
           const searchApiMs = Date.now() - searchApiStartedAt;
-          const selectedSearchApi = searchApiCandidates
-            .filter((candidate) => !isPlaceholderImageUrl(candidate.originalUrl))
+          const selectedSearchApi = searchApiCandidateUrls
             .map((candidate) => ({
-              url: candidate.originalUrl,
+              url: candidate,
               source: 'searchapi' as const,
               score: 0,
-              width: candidate.width,
-              height: candidate.height,
             }))
             .slice(0, 24);
           if (selectedSearchApi.length >= 4) {
@@ -152,16 +166,15 @@ export function createEnrichmentWorker() {
               websiteUrl: business.resolved.websiteUrl,
               companyName: business.resolved.companyName,
             }).catch(() => []);
-            if (websiteCandidates.length > 0) {
+            const websiteCandidateUrls = collectSearchApiCandidateUrls(websiteCandidates, 48);
+            if (websiteCandidateUrls.length > 0) {
               fallbackUsed = true;
               candidates = selectBestImageCandidatesDetailed([
                 ...candidates,
-                ...websiteCandidates.map((candidate) => ({
-                  url: candidate.originalUrl,
+                ...websiteCandidateUrls.map((candidate) => ({
+                  url: candidate,
                   source: 'searchapi' as const,
                   score: 0,
-                  width: candidate.width,
-                  height: candidate.height,
                 })),
               ], 24).filter((c) => !isPlaceholderImageUrl(c.url));
             }
