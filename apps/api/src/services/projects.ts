@@ -501,7 +501,7 @@ export async function getProjectGenerationStatus(projectId: string): Promise<{
 }> {
   const project = await prisma.project.findUnique({
     where: { id: projectId },
-    select: { id: true, updatedAt: true, specJson: true },
+    select: { id: true, updatedAt: true, specJson: true, sourceType: true },
   });
   if (!project) throw new AppError(404, 'Project not found');
   const status = await getGenerationStatus(projectId);
@@ -514,7 +514,12 @@ export async function getProjectGenerationStatus(projectId: string): Promise<{
     ? parsed.data.scenes.filter((scene) => !isPlaceholderSceneUrl(scene.imageUrl)).length
     : 0;
   const realImageCount = Math.max(sceneReal, meta?.realImageCount ?? 0);
-  const imagesReady = realImageCount >= 6;
+  const hasSixSceneSlots = parsed.success
+    ? parsed.data.scenes.length >= 6 && parsed.data.scenes.every((scene) => Boolean(scene.imageUrl?.trim()))
+    : false;
+  // URL flow remains strict: require 6 real images.
+  // Google Places flow can complete with placeholders if the place provides too few photos.
+  const imagesReady = project.sourceType === 'business' ? hasSixSceneSlots : realImageCount >= 6;
   const resolvedStatus = status ?? (imagesReady ? 'ready' : 'insufficient_assets');
   const effectiveStatus: 'draft' | 'enriching' | 'ready' | 'insufficient_assets' | 'failed' =
     resolvedStatus === 'failed'

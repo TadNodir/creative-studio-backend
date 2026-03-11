@@ -247,6 +247,27 @@ export function createEnrichmentWorker() {
         spec.tracks.bottomBanner.accentColor = normalized;
       }
 
+      // Avoid clobbering concurrent voice worker updates.
+      // Enrichment can run longer than voice generation, so merge the latest voice track before persisting.
+      const latestProject = await prisma.project.findUnique({
+        where: { id: projectId },
+        select: { specJson: true },
+      });
+      if (latestProject?.specJson) {
+        const latestParsed = projectSpecSchema.safeParse(latestProject.specJson);
+        if (latestParsed.success) {
+          const latestVoice = latestParsed.data.tracks.voice;
+          spec.tracks.voice = {
+            ...spec.tracks.voice,
+            ...latestVoice,
+            enabled: spec.tracks.voice.enabled || latestVoice.enabled,
+            voiceId: latestVoice.voiceId || spec.tracks.voice.voiceId,
+            scriptText: latestVoice.scriptText || spec.tracks.voice.scriptText,
+            ttsAssetUrl: latestVoice.ttsAssetUrl || spec.tracks.voice.ttsAssetUrl,
+          };
+        }
+      }
+
         await updateProjectSpecAtomic({
           projectId,
           spec,
