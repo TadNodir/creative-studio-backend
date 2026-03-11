@@ -38,6 +38,23 @@ function collectSearchApiCandidateUrls(
   return [...unique];
 }
 
+function sanitizeLogoCandidateUrls(
+  candidates: Array<string | undefined>,
+  sceneUrls: string[],
+): string[] {
+  const sceneSet = new Set(sceneUrls.filter(Boolean));
+  const unique = new Set<string>();
+  for (const raw of candidates) {
+    const value = String(raw || '').trim();
+    if (!value) continue;
+    if (!/^https?:\/\//i.test(value)) continue;
+    if (isPlaceholderImageUrl(value)) continue;
+    if (sceneSet.has(value)) continue;
+    unique.add(value);
+  }
+  return [...unique];
+}
+
 export function createEnrichmentWorker() {
   const worker = new Worker<EnrichmentQueueJob>(
     ENRICHMENT_QUEUE_NAME,
@@ -59,7 +76,11 @@ export function createEnrichmentWorker() {
         spec.scenes.map((s) => s.imageUrl).filter(Boolean),
         24,
       ).filter((c) => !isPlaceholderImageUrl(c.url));
+      const sceneUrls = spec.scenes.map((s) => s.imageUrl).filter(Boolean);
       let brandLogo = spec.tracks.bottomBanner.logoUrl;
+      if (isPlaceholderImageUrl(brandLogo) || sceneUrls.includes(brandLogo)) {
+        brandLogo = '';
+      }
       let accentColor = spec.tracks.bottomBanner.accentColor;
       let fallbackUsed = false;
 
@@ -143,7 +164,9 @@ export function createEnrichmentWorker() {
             else if (parsed.ogImage) brandLogo = parsed.ogImage;
             if (parsed.themeColor) accentColor = parsed.themeColor;
           }
-          if (brandCached?.logoUrl) brandLogo = brandCached.logoUrl;
+          if (brandCached?.logoUrl && !isPlaceholderImageUrl(brandCached.logoUrl) && !sceneUrls.includes(brandCached.logoUrl)) {
+            brandLogo = brandCached.logoUrl;
+          }
           if (brandCached?.accentColor) accentColor = brandCached.accentColor;
         } catch {
           fallbackUsed = true;
@@ -160,6 +183,19 @@ export function createEnrichmentWorker() {
               [...business.resolved.photoUrls, ...candidates],
               24,
             ).filter((c) => !isPlaceholderImageUrl(c.url));
+          }
+          if (business.resolved?.logoUrl && !isPlaceholderImageUrl(business.resolved.logoUrl) && !sceneUrls.includes(business.resolved.logoUrl)) {
+            brandLogo = business.resolved.logoUrl;
+          }
+          if (!brandLogo && business.resolved?.websiteUrl?.trim()) {
+            try {
+              const { html, finalUrl } = await fetchHtmlWithBudget(business.resolved.websiteUrl, 1_800);
+              const parsed = extractOgAndJsonLd(html, finalUrl);
+              if (parsed.logoCandidates?.[0]) brandLogo = parsed.logoCandidates[0];
+              else if (parsed.ogImage) brandLogo = parsed.ogImage;
+            } catch {
+              // best effort
+            }
           }
           if (candidates.length < 6 && business.resolved?.websiteUrl?.trim()) {
             const websiteCandidates = await fetchSearchApiImagesForWebsite({
@@ -236,6 +272,32 @@ export function createEnrichmentWorker() {
           selectedAssetIds,
           fallbackUsed,
         });
+      }
+
+      if (brandLogo) {
+        const logoCandidates = sanitizeLogoCandidateUrls(
+          [
+            brandLogo,
+            spec.tracks.endScreen.logoUrl,
+            spec.tracks.bottomBanner.logoUrl,
+          ],
+          spec.scenes.map((s) => s.imageUrl).filter(Boolean),
+        );
+        if (logoCandidates.length > 0) {
+          const uploadedLogo = await downloadAndUploadToR2Concurrently({
+            projectId,
+            urls: logoCandidates.map((url) => ({ url, source: 'img' as const, score: 500 })),
+            keyPrefix: `projects/${projectId}/logos`,
+            maxAssets: 1,
+            concurrency: 1,
+            totalBudgetMs: 3_000,
+            timeoutMsPerRequest: 1_800,
+            retries: 0,
+          }).catch(() => []);
+          if (uploadedLogo[0]?.publicUrl) {
+            brandLogo = uploadedLogo[0].publicUrl;
+          }
+        }
       }
 
       if (brandLogo) {

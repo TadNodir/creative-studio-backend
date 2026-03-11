@@ -56,6 +56,89 @@ function collectSearchApiCandidateUrls(
   return [...unique];
 }
 
+function sanitizeLogoCandidateUrls(
+  candidates: Array<string | undefined>,
+  sceneUrls: string[],
+): string[] {
+  const sceneSet = new Set(sceneUrls.filter(Boolean));
+  const unique = new Set<string>();
+  for (const raw of candidates) {
+    const value = String(raw || '').trim();
+    if (!value) continue;
+    if (!/^https?:\/\//i.test(value)) continue;
+    if (isPlaceholderImageUrl(value)) continue;
+    if (sceneSet.has(value)) continue;
+    unique.add(value);
+  }
+  return [...unique];
+}
+
+async function resolveAndUploadProjectLogo(input: {
+  projectId: string;
+  websiteUrl?: string;
+  companyName?: string;
+  existingLogoUrl?: string;
+  sceneUrls: string[];
+}): Promise<string> {
+  const candidates: string[] = [];
+  if (input.existingLogoUrl?.trim()) {
+    candidates.push(input.existingLogoUrl.trim());
+  }
+
+  let domain = '';
+  if (input.websiteUrl?.trim()) {
+    try {
+      domain = extractDomain(input.websiteUrl);
+    } catch {
+      domain = '';
+    }
+  }
+
+  if (domain) {
+    const brand = await getCachedBrandKit(domain).catch(() => null);
+    if (brand?.logoUrl?.trim()) candidates.push(brand.logoUrl.trim());
+  }
+
+  if (input.websiteUrl?.trim()) {
+    try {
+      const { html, finalUrl } = await fetchHtmlWithBudget(input.websiteUrl, 1_800);
+      const parsed = extractOgAndJsonLd(html, finalUrl);
+      candidates.push(...(parsed.logoCandidates ?? []));
+      if (parsed.ogImage) candidates.push(parsed.ogImage);
+      if (parsed.themeColor && domain) {
+        await setCachedBrandKit(domain, {
+          logoUrl: parsed.logoCandidates?.[0] || parsed.ogImage,
+          accentColor: parsed.themeColor,
+        });
+      }
+    } catch {
+      // best effort
+    }
+  }
+
+  if (input.websiteUrl?.trim()) {
+    candidates.push(
+      `https://www.google.com/s2/favicons?sz=256&domain_url=${encodeURIComponent(input.websiteUrl)}`,
+    );
+  }
+
+  const sanitized = sanitizeLogoCandidateUrls(candidates, input.sceneUrls);
+  if (sanitized.length === 0) return '';
+
+  const uploaded = await downloadAndUploadToR2Concurrently({
+    projectId: input.projectId,
+    urls: sanitized.map((url) => ({ url, source: 'img' as const, score: 500 })),
+    keyPrefix: `projects/${input.projectId}/logos`,
+    maxAssets: 1,
+    concurrency: 1,
+    totalBudgetMs: 3_000,
+    timeoutMsPerRequest: 1_800,
+    retries: 0,
+  }).catch(() => []);
+
+  return uploaded[0]?.publicUrl ?? sanitized[0] ?? '';
+}
+
 export async function generateProjectFromUrl(url: string): Promise<{ projectId: string; spec: ProjectSpec }> {
   const startedAt = Date.now();
   const requestBudgetMs = 11_000;
@@ -275,12 +358,20 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     ? selectedUrls.slice(0, 6)
     : [...selectedUrls, ...fallbackImages.slice(0, Math.max(0, 6 - selectedUrls.length))];
 
+  const resolvedLogoUrl = await resolveAndUploadProjectLogo({
+    projectId: project.id,
+    websiteUrl,
+    companyName,
+    existingLogoUrl: logoUrl,
+    sceneUrls: imageUrlsForSpec,
+  });
+
   const spec = await buildInitialProjectSpec({
     companyName: companyName || 'Business',
     address: businessAddress,
     phone: businessPhone,
     websiteUrl,
-    logoUrl: logoUrl || selectedUrls[0] || '',
+    logoUrl: resolvedLogoUrl || '',
     imageUrls: imageUrlsForSpec,
     sourceHint: preflight.finalUrl,
   });
@@ -429,12 +520,20 @@ export async function generateProjectFromBusiness(input: { query?: string; place
     ? selectedUrls.slice(0, 6)
     : [...selectedUrls, ...fallbackImages.slice(0, Math.max(0, 6 - selectedUrls.length))];
 
+  const resolvedLogoUrl = await resolveAndUploadProjectLogo({
+    projectId: project.id,
+    websiteUrl: result.resolved.websiteUrl,
+    companyName: result.resolved.companyName,
+    existingLogoUrl: result.resolved.logoUrl,
+    sceneUrls: imageUrlsForSpec,
+  });
+
   const spec = await buildInitialProjectSpec({
     companyName: result.resolved.companyName,
     address: result.resolved.address,
     phone: result.resolved.phone,
     websiteUrl: result.resolved.websiteUrl,
-    logoUrl: result.resolved.logoUrl ?? selectedUrls[0] ?? '',
+    logoUrl: resolvedLogoUrl || '',
     imageUrls: imageUrlsForSpec,
     sourceHint: sourceValue,
   });
