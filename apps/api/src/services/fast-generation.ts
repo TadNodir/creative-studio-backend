@@ -292,6 +292,15 @@ export async function headCheckCandidatesWithinBudget(
   const startedAt = Date.now();
   const scored: Array<{ url: string; score: number }> = [];
   for (const candidate of candidates) {
+    // Google Places photo endpoints are valid image providers but can reject/behave oddly on HEAD.
+    // Keep them in the pool without preflight loss.
+    if (isTrustedPlacesPhotoUrl(candidate)) {
+      const dims = inferDimensionsFromUrl(candidate);
+      const longEdge = Math.max(dims.width ?? 0, dims.height ?? 0);
+      const boost = longEdge >= 1200 ? 20 : longEdge >= 800 ? 8 : 0;
+      scored.push({ url: candidate, score: scoreImageUrl(candidate) + boost + 12 });
+      continue;
+    }
     if (Date.now() - startedAt > budgetMs) break;
     try {
       const res = await fetchWithRetry(candidate, {
@@ -315,6 +324,19 @@ export async function headCheckCandidatesWithinBudget(
   }
   if (scored.length === 0) return candidates.slice(0, 6);
   return scored.sort((a, b) => b.score - a.score).map((item) => item.url);
+}
+
+function isTrustedPlacesPhotoUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname.toLowerCase();
+    if (host === 'maps.googleapis.com' && path.includes('/maps/api/place/photo')) return true;
+    if (host === 'places.googleapis.com' && path.includes('/media')) return true;
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 export async function downloadAndUploadToR2Concurrently(input: {
@@ -867,7 +889,22 @@ function normalizeImageUrlForDedup(url: string): string | null {
   try {
     const u = new URL(url);
     const keepParams = new URLSearchParams();
-    for (const key of ['w', 'h', 'width', 'height', 'fit', 'crop']) {
+    // Keep geometry params and identity-bearing params.
+    // Google Places photo URLs differ primarily by `photo_reference` (legacy)
+    // or `name` (v1 media), so dropping these collapses distinct photos.
+    for (const key of [
+      'w',
+      'h',
+      'width',
+      'height',
+      'fit',
+      'crop',
+      'photo_reference',
+      'name',
+      'id',
+      'img',
+      'image',
+    ]) {
       const value = u.searchParams.get(key);
       if (value) keepParams.set(key, value);
     }
