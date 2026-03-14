@@ -404,7 +404,6 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     selectedAssetIds,
     fallbackUsed,
   });
-  await setGenerationStatus(project.id, 'enriching');
   await enrichmentQueue.add(`enrich:url:${project.id}`, {
     projectId: project.id,
     sourceType: 'url',
@@ -549,7 +548,6 @@ export async function generateProjectFromBusiness(input: { query?: string; place
     selectedAssetIds,
     fallbackUsed: selectedUrls.length < 6,
   });
-  await setGenerationStatus(project.id, 'enriching');
   await enrichmentQueue.add(`enrich:business:${project.id}`, {
     projectId: project.id,
     sourceType: 'business',
