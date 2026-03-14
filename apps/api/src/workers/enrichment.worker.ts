@@ -28,12 +28,10 @@ function collectSearchApiCandidateUrls(
 ): string[] {
   const unique = new Set<string>();
   for (const candidate of candidates) {
-    const values = [candidate.originalUrl, candidate.thumbnailUrl].filter(Boolean) as string[];
-    for (const value of values) {
-      if (isPlaceholderImageUrl(value)) continue;
-      unique.add(value);
-      if (unique.size >= max) return [...unique];
-    }
+    const value = String(candidate.originalUrl || '').trim();
+    if (!value || isPlaceholderImageUrl(value)) continue;
+    unique.add(value);
+    if (unique.size >= max) return [...unique];
   }
   return [...unique];
 }

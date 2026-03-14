@@ -847,9 +847,13 @@ function shouldRejectImageCandidate(candidate: ScoredImageCandidate): boolean {
   if (isPlaceholderImageUrl(url)) return true;
   if (url.startsWith('data:')) return true;
   if (/\.(svg|gif)(\?|$)/i.test(url)) return true;
-  if (/(sprite|tracking|pixel|spacer|favicon|avatar)/i.test(url)) return true;
+  if (/(sprite|tracking|pixel|spacer|favicon|avatar|apple-touch-icon|mask-icon|open_graph_logo|wordmark|brandmark|logo)/i.test(url)) return true;
   const area = (candidate.width ?? 0) * (candidate.height ?? 0);
   if (area > 0 && area < 60_000) return true;
+  if (candidate.width && candidate.height) {
+    const ratio = candidate.width / candidate.height;
+    if (Math.abs(ratio - 1) < 0.08 && candidate.width <= 900 && candidate.height <= 900) return true;
+  }
   return false;
 }
 

@@ -33,24 +33,33 @@ export async function fetchSearchApiImagesForWebsite(input: {
     requestUrl.searchParams.set('engine', 'google_images');
     requestUrl.searchParams.set('q', query);
     requestUrl.searchParams.set('api_key', apiKey);
-    requestUrl.searchParams.set('size', 'large');
-    requestUrl.searchParams.set('filter', '1');
-    requestUrl.searchParams.set('safe', env.SEARCHAPI_SAFE?.trim() || 'active');
+    requestUrl.searchParams.set('device', 'desktop');
     if (env.SEARCHAPI_GL?.trim()) requestUrl.searchParams.set('gl', env.SEARCHAPI_GL.trim());
     if (env.SEARCHAPI_HL?.trim()) requestUrl.searchParams.set('hl', env.SEARCHAPI_HL.trim());
+    if (env.SEARCHAPI_SAFE?.trim()) requestUrl.searchParams.set('safe', env.SEARCHAPI_SAFE.trim());
 
     const response = await fetchWithRetry(requestUrl.toString(), {
       timeoutMs: SEARCHAPI_TIMEOUT_MS,
       retries: 0,
     }).catch(() => null);
-    if (!response?.ok) return { query, candidates: [] as ImageCandidate[] };
+    if (!response?.ok) {
+      return {
+        query,
+        candidates: [] as ImageCandidate[],
+        error: response ? `http_${response.status}` : 'network_error',
+      };
+    }
     const json = (await response.json()) as Record<string, unknown>;
     const rows = readImageRows(json);
     const parsed = rows
       .map((item) => toCandidate(item, domain))
       .filter((item): item is ImageCandidate => Boolean(item))
       .slice(0, 12);
-    return { query, candidates: parsed };
+    return {
+      query,
+      candidates: parsed,
+      error: parsed.length === 0 ? String((json.search_metadata as Record<string, unknown> | undefined)?.status || 'empty') : undefined,
+    };
   });
 
   const batches = await Promise.all(queryJobs);
@@ -60,7 +69,7 @@ export async function fetchSearchApiImagesForWebsite(input: {
   console.info('[searchapi] url candidates', {
     domain,
     searchQueries: queries,
-    candidatesByQuery: batches.map((b) => ({ query: b.query, count: b.candidates.length })),
+    candidatesByQuery: batches.map((b) => ({ query: b.query, count: b.candidates.length, error: b.error })),
     selected: deduped.slice(0, 12).map((d) => ({ url: d.originalUrl, width: d.width, height: d.height })),
     totalAcquisitionMs: Date.now() - startedAt,
   });
@@ -89,10 +98,10 @@ export function buildSearchQueries(input: { websiteUrl: string; companyName?: st
   const domain = extractDomain(normalized).replace(/^www\./i, '');
   const brand = buildBrandQuery(input) || deriveBrandFromUrl(normalized) || domain;
   const raw = [
-    `${brand} products -logo -icon`,
-    `${brand} facility OR headquarters OR campus -logo`,
-    `${brand} manufacturing OR factory OR warehouse -logo`,
-    `site:${domain} ${brand} -logo -icon`,
+    `${brand} products`,
+    `${brand} store OR showroom OR products`,
+    `${brand} facility OR headquarters OR campus`,
+    `site:${domain} ${brand}`,
   ];
   const unique = new Set<string>();
   for (const query of raw) {
@@ -116,7 +125,7 @@ function shouldRejectImageRow(url: string, row: Record<string, unknown>): boolea
   const sourceName = pickString((row.source as Record<string, unknown>) ?? {}, ['name'])?.toLowerCase() ?? '';
   if (/(\.svg|\.gif)(\?|$)/i.test(lower)) return true;
   if (/(sprite|pixel|tracking|spacer)/i.test(lower)) return true;
-  if (/(logo|icon|favicon|app icon|brandmark|wordmark)/i.test(`${lower} ${title} ${sourceName}`)) return true;
+  if (/(open_graph_logo|apple-touch-icon|mask-icon|logo|icon|favicon|app icon|brandmark|wordmark)/i.test(`${lower} ${title} ${sourceName}`)) return true;
 
   const width = pickNumber(row, ['width', 'image_width', 'original_width']);
   const height = pickNumber(row, ['height', 'image_height', 'original_height']);
