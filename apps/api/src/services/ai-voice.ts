@@ -47,6 +47,7 @@ async function generateMarketingScriptWithOpenAiInternal(
 
   const durationSec = Math.max(10, Math.min(120, seed.durationSec ?? 30));
   const normalizedCompanyName = normalizeCompanyNameForScript(seed.companyName);
+  const lengthLimits = getDurationWordLimits(durationSec);
   const systemPrompt = [
     'You are a professional advertising copywriter specializing in short video ad voiceovers for businesses.',
     '',
@@ -65,7 +66,7 @@ async function generateMarketingScriptWithOpenAiInternal(
     '- Write in full sentences only',
     '',
     'Length requirement:',
-    '- 60 to 85 words (suitable for ~30 second narration)',
+    `- ${lengthLimits.minWords} to ${lengthLimits.maxWords} words for this target duration`,
     '',
     'Focus:',
     '- Describe what the business does',
@@ -213,6 +214,8 @@ function normalizeScriptText(text: string): string {
 
 function enforceVoiceoverConstraints(text: string, seed: ScriptSeed): string {
   const companyName = normalizeCompanyNameForScript(seed.companyName);
+  const durationSec = Math.max(10, Math.min(120, seed.durationSec ?? 30));
+  const { maxWords } = getDurationWordLimits(durationSec);
   let noUrl = text
     .replace(/\bhttps?:\/\/\S+/gi, '')
     .replace(/\bwww\.\S+/gi, '')
@@ -242,14 +245,35 @@ function enforceVoiceoverConstraints(text: string, seed: ScriptSeed): string {
   }
 
   const words = noUrl.split(' ').filter(Boolean);
-  const limited = words.slice(0, 85).join(' ').trim();
-  return limited || `${companyName} delivers premium service and a professional customer experience.`;
+  const limited = words.slice(0, maxWords).join(' ').trim();
+  const sentenceSafe = normalizeSentenceEnding(limited);
+  return sentenceSafe || `${companyName} delivers premium service and a professional customer experience.`;
 }
 
 function buildFallbackAdScript(seed: ScriptSeed): string {
   const name = normalizeCompanyNameForScript(seed.companyName);
   const raw = `Discover ${name}, where quality service and standout results come first. Our team helps you find the right solution fast, with a smooth and professional experience from start to finish. Choose ${name} for trusted expertise, premium care, and real value. Visit us today and see why so many customers choose us again and again.`;
   return enforceVoiceoverConstraints(normalizeScriptText(raw), seed);
+}
+
+function getDurationWordLimits(durationSec: number): { minWords: number; maxWords: number } {
+  // Conservative speaking rate to avoid ending cutoff in final render.
+  // For 30s this yields ~58 words max.
+  const safeWordsPerSec = 2.0;
+  const maxWords = Math.max(24, Math.min(170, Math.floor(durationSec * safeWordsPerSec) - 2));
+  const minWords = Math.max(16, Math.min(maxWords - 4, Math.floor(maxWords * 0.72)));
+  return { minWords, maxWords };
+}
+
+function normalizeSentenceEnding(text: string): string {
+  const trimmed = text.trim().replace(/\s+/g, ' ');
+  if (!trimmed) return '';
+  if (/[.!?]"?$/.test(trimmed)) return trimmed;
+  const lastSentenceBoundary = Math.max(trimmed.lastIndexOf('.'), trimmed.lastIndexOf('!'), trimmed.lastIndexOf('?'));
+  if (lastSentenceBoundary >= 20) {
+    return trimmed.slice(0, lastSentenceBoundary + 1).trim();
+  }
+  return `${trimmed}.`;
 }
 
 function normalizeCompanyNameForScript(name: string | undefined): string {
