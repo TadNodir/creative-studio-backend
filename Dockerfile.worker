@@ -38,7 +38,7 @@ COPY packages/shared/package.json packages/shared/package.json
 COPY apps/api/prisma apps/api/prisma
 
 RUN npm ci
-RUN mkdir -p /app/.remotion && npm exec --workspace @vibe/api -- remotion browser ensure
+RUN mkdir -p /app/.remotion && node -e "import('@remotion/renderer').then((m)=>m.ensureBrowser()).catch((e)=>{console.error(e);process.exit(1);})"
 
 # Copy source and build
 COPY . .
