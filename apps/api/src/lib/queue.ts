@@ -13,6 +13,7 @@ export type RenderQueueJob = {
   kind: 'preview' | 'final';
 };
 
+// render queue
 export const renderQueue = new Queue<RenderQueueJob>(RENDER_QUEUE_NAME, {
   connection: redisConnection,
   defaultJobOptions: {
