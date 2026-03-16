@@ -12,25 +12,21 @@ import { getDeterministicPlaceholderImages } from './placeholders.js';
 import { buildInitialProjectSpec } from './spec-builder.js';
 import { assertProjectSpecMediaUrlsSafe } from './spec-security.js';
 import { fetchSearchApiImagesForWebsite } from './searchApiImages.js';
+import { crawlWebsiteForDistinctImages } from './url-crawl-images.js';
 import {
   downloadAndUploadToR2Concurrently,
   extractDomain,
   extractOgAndJsonLd,
   fetchHtmlWithBudget,
   getCachedBrandKit,
-  getCachedDomainMetadata,
   getGenerationStatus,
   getGenerationMeta,
-  getSearchFallbackCandidates,
   isPlaceholderImageUrl,
   preflightUrl,
   headCheckCandidatesWithinBudget,
-  selectBestImageCandidatesDetailed,
   selectBestImageCandidates,
   setCachedBrandKit,
-  setCachedDomainMetadata,
   setGenerationMeta,
-  setGenerationStatus,
   updateProjectSpecAtomic,
 } from './fast-generation.js';
 import {
@@ -139,7 +135,6 @@ async function resolveAndUploadProjectLogo(input: {
 
 export async function generateProjectFromUrl(url: string): Promise<{ projectId: string; spec: ProjectSpec }> {
   const startedAt = Date.now();
-  const requestBudgetMs = 11_000;
   let preflight: Awaited<ReturnType<typeof preflightUrl>>;
   const normalizedInputUrl = /^https?:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`;
   try {
@@ -187,7 +182,6 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
   let websiteUrl = preflight.finalUrl;
   let logoUrl = '';
   let accentColor = '#2563EB';
-  let imageSources: string[] = [];
   let chosenDebug: Array<{
     url: string;
     source: string;
@@ -195,160 +189,44 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     width?: number;
     height?: number;
   }> = [];
-  let fallbackUsed = false;
-  const searchApiStartedAt = Date.now();
-  let searchApiMs = 0;
-  try {
-    const searchApiCandidates = await fetchSearchApiImagesForWebsite({
-      websiteUrl: preflight.finalUrl,
-      companyName,
-    });
-    const selectedSearchApi = searchApiCandidates.slice(0, 24);
-    const selectedSearchApiUrls = collectSearchApiCandidateUrls(selectedSearchApi, 48);
-    if (selectedSearchApiUrls.length > 0) {
-      imageSources = selectedSearchApiUrls;
-      chosenDebug = selectedSearchApi.map((candidate) => ({
-        url: candidate.originalUrl || candidate.thumbnailUrl || '',
-        source: 'searchapi',
-        score: 0,
-        width: candidate.width,
-        height: candidate.height,
-      }));
-    }
-  } catch {
-    // fall back below
-  } finally {
-    searchApiMs = Date.now() - searchApiStartedAt;
-  }
+  const crawl = await crawlWebsiteForDistinctImages({
+    projectId: project.id,
+    websiteUrl: preflight.finalUrl,
+    maxImages: 6,
+    maxPages: 10,
+    maxDepth: 1,
+    pageConcurrency: 5,
+    downloadConcurrency: 6,
+    pageTimeoutMs: 2_500,
+    crawlBudgetMs: 15_000,
+    downloadTimeoutMs: 2_500,
+    keyPrefix: `projects/${project.id}/scraped-images`,
+  });
 
-  if (!getEnv().SEARCHAPI_API_KEY?.trim() || imageSources.length < 4) {
-    fallbackUsed = true;
-  }
+  companyName = crawl.companyName || companyName;
+  businessDescription = crawl.businessDescription || businessDescription;
+  businessPhone = crawl.businessPhone || businessPhone;
+  businessAddress = crawl.businessAddress || businessAddress;
+  websiteUrl = crawl.finalUrl || websiteUrl;
+  if (crawl.logoCandidates[0]) logoUrl = crawl.logoCandidates[0];
+  if (crawl.accentColor) accentColor = normalizeHexColor(crawl.accentColor) ?? accentColor;
 
-  if (fallbackUsed) {
-    const cached = await getCachedDomainMetadata(domain);
-    const brand = await getCachedBrandKit(domain);
-    let usedCachedImages = false;
-    if (cached) {
-      companyName = cached.businessName || cached.title || companyName;
-      businessDescription = cached.businessDescription || cached.description || '';
-      businessPhone = cached.businessPhone || '';
-      businessAddress = cached.businessAddress || '';
-      websiteUrl = preflight.finalUrl;
-      const selected = selectBestImageCandidatesDetailed(cached.scoredCandidates ?? cached.candidateImages, 8)
-        .filter((c) => !isPlaceholderImageUrl(c.url));
-      if (selected.length >= 4) {
-        usedCachedImages = true;
-        imageSources = selected.map((c) => c.url).slice(0, 6);
-        chosenDebug = selected.slice(0, 6).map((c) => ({
-          url: c.url,
-          source: c.source,
-          score: c.score,
-          width: c.width,
-          height: c.height,
-        }));
-      }
-      if (cached.logoCandidates?.[0]) logoUrl = cached.logoCandidates[0];
-      else if (cached.ogImage) logoUrl = cached.ogImage;
-      if (cached.themeColor) accentColor = normalizeHexColor(cached.themeColor) ?? accentColor;
-    }
-    if (!usedCachedImages) {
-      try {
-        const remaining = Math.max(2_000, requestBudgetMs - (Date.now() - startedAt));
-        const { html, finalUrl } = await fetchHtmlWithBudget(preflight.finalUrl, Math.min(2_000, remaining));
-        const parsed = extractOgAndJsonLd(html, finalUrl);
-        companyName = parsed.businessName || parsed.title || parsed.twitterTitle || companyName;
-        businessDescription = parsed.businessDescription || parsed.description || parsed.twitterDescription || '';
-        businessPhone = parsed.businessPhone || '';
-        businessAddress = parsed.businessAddress || '';
-        websiteUrl = finalUrl;
-        let selected = selectBestImageCandidatesDetailed(parsed.scoredCandidates, 8);
-        if (selected.length < 4) {
-          const fallback = await getSearchFallbackCandidates({ query: companyName, domain });
-          selected = selectBestImageCandidatesDetailed([...selected, ...fallback], 8);
-        }
-        if (selected.length < 4) {
-          try {
-            const businessFallback = await resolveBusiness({ query: `${companyName} ${domain}`.trim() });
-            if (businessFallback.resolved?.photoUrls?.length) {
-              selected = selectBestImageCandidatesDetailed(
-                [...selected, ...businessFallback.resolved.photoUrls],
-                8,
-              );
-            }
-          } catch {
-            // best effort
-          }
-        }
-        imageSources = selected.map((c) => c.url).slice(0, 6);
-        chosenDebug = selected.slice(0, 6).map((c) => ({
-          url: c.url,
-          source: c.source,
-          score: c.score,
-          width: c.width,
-          height: c.height,
-        }));
-        if (parsed.logoCandidates?.[0]) logoUrl = parsed.logoCandidates[0];
-        else if (parsed.ogImage) logoUrl = parsed.ogImage;
-        if (parsed.themeColor) accentColor = normalizeHexColor(parsed.themeColor) ?? accentColor;
-        if (selected.length >= 4) {
-          await setCachedDomainMetadata(domain, parsed);
-        }
-        await setCachedBrandKit(domain, {
-          logoUrl: parsed.logoCandidates?.[0] || parsed.ogImage,
-          accentColor: parsed.themeColor,
-        });
-      } catch (error) {
-        console.warn('[generation] scrape fallback soft-failed, continuing', {
-          projectId: project.id,
-          domain,
-          message: error instanceof Error ? error.message : 'unknown fallback error',
-        });
-      }
-    }
-    if (brand?.logoUrl) logoUrl = brand.logoUrl;
-    if (brand?.accentColor) accentColor = normalizeHexColor(brand.accentColor) ?? accentColor;
-  }
-
-  imageSources = imageSources.filter((imageUrl) => !isPlaceholderImageUrl(imageUrl));
-  imageSources = await headCheckCandidatesWithinBudget(imageSources, 2_000);
-  if (fallbackUsed && imageSources.length < 4) {
-    const extraFallback = await getSearchFallbackCandidates({ query: companyName || domain, domain });
-    const extraSources = await headCheckCandidatesWithinBudget(
-      extraFallback.map((c) => c.url),
-      2_000,
-    );
-    imageSources = selectBestImageCandidates([...imageSources, ...extraSources], 6);
-  }
-  const downloadStartedAt = Date.now();
-  const downloaded = imageSources.length > 0
-    ? await downloadAndUploadToR2Concurrently({
-      projectId: project.id,
-      urls: imageSources,
-      keyPrefix: `projects/${project.id}/scraped-images`,
-      maxAssets: 12,
-      concurrency: 6,
-      totalBudgetMs: Math.max(4_000, requestBudgetMs - (Date.now() - startedAt)),
-      timeoutMsPerRequest: 2_000,
-      retries: 1,
-    })
-    : [];
-  const imageDownloadMs = Date.now() - downloadStartedAt;
-  const r2UploadMs = imageDownloadMs;
-
-  const selectedAssets = downloaded
+  const selectedAssets = crawl.uploaded
     .filter((entry) => !isPlaceholderImageUrl(entry.publicUrl))
     .slice(0, 6);
-  const selectedAssetIds: string[] = [];
-  if (chosenDebug.length === 0) {
-    chosenDebug = selectedAssets.map((entry) => ({
-      url: entry.sourceUrl,
-      source: entry.source,
-      score: entry.score ?? 0,
-      width: entry.width,
-      height: entry.height,
-    }));
-  }
+  const selectedAssetIds = await prisma.asset.findMany({
+    where: { projectId: project.id, type: 'image', source: 'scrape' },
+    orderBy: { createdAt: 'desc' },
+    take: selectedAssets.length,
+    select: { id: true },
+  }).then((rows) => rows.map((r) => r.id).reverse());
+  chosenDebug = selectedAssets.map((entry) => ({
+    url: entry.sourceUrl,
+    source: entry.source,
+    score: entry.score ?? 0,
+    width: entry.width,
+    height: entry.height,
+  }));
 
   const selectedUrls = selectedAssets.map((entry) => entry.publicUrl);
   const hasReadyRealImages = selectedUrls.length >= 6;
@@ -400,7 +278,7 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
   await setGenerationMeta(project.id, {
     realImageCount: selectedUrls.length,
     selectedAssetIds,
-    fallbackUsed,
+    fallbackUsed: !hasReadyRealImages,
   });
   await enrichmentQueue.add(`enrich:url:${project.id}`, {
     projectId: project.id,
@@ -412,10 +290,19 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     projectId: project.id,
     domain,
     elapsedMs: Date.now() - startedAt,
-    searchApiMs,
-    imageDownloadMs,
-    r2UploadMs,
-    fallbackUsed,
+    normalizedUrl: crawl.normalizedUrl,
+    finalUrl: crawl.finalUrl,
+    pagesQueued: crawl.telemetry.pagesQueued,
+    pagesFetched: crawl.telemetry.pagesFetched,
+    pagesSkipped: crawl.telemetry.pagesSkipped,
+    candidateCountByPage: crawl.telemetry.candidateCountByPage,
+    imageDownloadAttempts: crawl.telemetry.imageDownloadAttempts,
+    uploadSuccessCount: crawl.telemetry.uploadSuccessCount,
+    distinctHashCount: crawl.telemetry.distinctHashCount,
+    totalCrawlMs: crawl.telemetry.totalCrawlMs,
+    totalDownloadMs: crawl.telemetry.totalDownloadMs,
+    selectedImageUrls: crawl.telemetry.selectedImageUrls,
+    fallbackUsed: !hasReadyRealImages,
     selectedImageCount: selectedUrls.length,
     imageCount: spec.scenes.length,
     selectedAssetIds,

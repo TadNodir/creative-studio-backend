@@ -5,18 +5,13 @@ import { ENRICHMENT_QUEUE_NAME, type EnrichmentQueueJob } from '../lib/queue.js'
 import { prisma } from '../lib/prisma.js';
 import { resolveBusiness } from '../services/business-resolver.js';
 import { fetchSearchApiImagesForWebsite } from '../services/searchApiImages.js';
+import { crawlWebsiteForDistinctImages } from '../services/url-crawl-images.js';
 import {
   downloadAndUploadToR2Concurrently,
-  extractDomain,
-  fetchHtmlWithBudget,
   extractOgAndJsonLd,
-  getCachedBrandKit,
-  getCachedDomainMetadata,
-  getSearchFallbackCandidates,
+  fetchHtmlWithBudget,
   isPlaceholderImageUrl,
   selectBestImageCandidatesDetailed,
-  setCachedBrandKit,
-  setCachedDomainMetadata,
   setGenerationMeta,
   setGenerationStatus,
   updateProjectSpecAtomic,
@@ -84,88 +79,51 @@ export function createEnrichmentWorker() {
 
       if (sourceType === 'url') {
         try {
-          const domain = extractDomain(sourceValue);
-          const cached = await getCachedDomainMetadata(domain);
-          const brandCached = await getCachedBrandKit(domain);
-          const searchApiStartedAt = Date.now();
-          const searchApiCandidates = await fetchSearchApiImagesForWebsite({
-            websiteUrl: sourceValue,
-            companyName: spec.tracks.bottomBanner.companyName,
-          }).catch(() => []);
-          const searchApiCandidateUrls = collectSearchApiCandidateUrls(searchApiCandidates, 48);
-          const searchApiMs = Date.now() - searchApiStartedAt;
-          const selectedSearchApi = searchApiCandidateUrls
-            .map((candidate) => ({
-              url: candidate,
-              source: 'searchapi' as const,
-              score: 0,
-            }))
-            .slice(0, 24);
-          if (selectedSearchApi.length >= 4) {
-            candidates = selectBestImageCandidatesDetailed(
-              [...selectedSearchApi, ...candidates],
-              24,
-            ).filter((candidate) => !isPlaceholderImageUrl(candidate.url));
-          }
-          fallbackUsed = selectedSearchApi.length < 4;
-          // eslint-disable-next-line no-console
-          console.log('[enrichment] searchapi', {
+          const crawled = await crawlWebsiteForDistinctImages({
             projectId,
-            searchApiMs,
-            selectedImageCount: selectedSearchApi.length,
-            fallbackUsed,
+            websiteUrl: sourceValue,
+            maxImages: 6,
+            maxPages: 10,
+            maxDepth: 1,
+            pageConcurrency: 5,
+            downloadConcurrency: 6,
+            pageTimeoutMs: 2_500,
+            crawlBudgetMs: 15_000,
+            downloadTimeoutMs: 2_500,
+            keyPrefix: `projects/${projectId}/enriched-images`,
           });
-          if (cached) {
-            candidates = selectBestImageCandidatesDetailed(
-              [...(cached.scoredCandidates ?? []), ...cached.candidateImages, ...candidates],
-              24,
-            ).filter((c) => !isPlaceholderImageUrl(c.url));
+          const crawledCandidates = crawled.uploaded.map((asset) => ({
+            url: asset.publicUrl,
+            source: 'img' as const,
+            score: asset.score ?? 0,
+            width: asset.width,
+            height: asset.height,
+          }));
+          candidates = selectBestImageCandidatesDetailed(
+            [...crawledCandidates, ...candidates],
+            24,
+          ).filter((candidate) => !isPlaceholderImageUrl(candidate.url));
+          fallbackUsed = crawled.uploaded.length < 6;
+          if (crawled.logoCandidates[0] && !isPlaceholderImageUrl(crawled.logoCandidates[0]) && !sceneUrls.includes(crawled.logoCandidates[0])) {
+            brandLogo = crawled.logoCandidates[0];
           }
-          if (selectedSearchApi.length < 4 && (!cached || candidates.length < 6)) {
-            const { html, finalUrl } = await fetchHtmlWithBudget(sourceValue, 2_000);
-            const parsed = extractOgAndJsonLd(html, finalUrl);
-            candidates = selectBestImageCandidatesDetailed(
-              [...parsed.scoredCandidates, ...candidates],
-              24,
-            );
-            const searchFallback = await getSearchFallbackCandidates({
-              query: parsed.businessName || parsed.title || domain,
-              domain,
-            });
-            candidates = selectBestImageCandidatesDetailed(
-              [...candidates, ...searchFallback],
-              24,
-            ).filter((c) => !isPlaceholderImageUrl(c.url));
-            if (candidates.length < 6) {
-              try {
-                const business = await resolveBusiness({
-                  query: `${parsed.businessName || parsed.title || domain} ${domain}`.trim(),
-                });
-                if (business.resolved?.photoUrls?.length) {
-                  candidates = selectBestImageCandidatesDetailed(
-                    [...candidates, ...business.resolved.photoUrls],
-                    24,
-                  ).filter((c) => !isPlaceholderImageUrl(c.url));
-                }
-              } catch {
-                // best effort
-              }
-            }
-            if (candidates.length >= 4) {
-              await setCachedDomainMetadata(domain, parsed);
-            }
-            await setCachedBrandKit(domain, {
-              logoUrl: parsed.logoCandidates?.[0] || parsed.ogImage,
-              accentColor: parsed.themeColor,
-            });
-            if (parsed.logoCandidates?.[0]) brandLogo = parsed.logoCandidates[0];
-            else if (parsed.ogImage) brandLogo = parsed.ogImage;
-            if (parsed.themeColor) accentColor = parsed.themeColor;
-          }
-          if (brandCached?.logoUrl && !isPlaceholderImageUrl(brandCached.logoUrl) && !sceneUrls.includes(brandCached.logoUrl)) {
-            brandLogo = brandCached.logoUrl;
-          }
-          if (brandCached?.accentColor) accentColor = brandCached.accentColor;
+          if (crawled.accentColor) accentColor = crawled.accentColor;
+          // eslint-disable-next-line no-console
+          console.log('[enrichment] crawl:url', {
+            projectId,
+            normalizedUrl: crawled.normalizedUrl,
+            finalUrl: crawled.finalUrl,
+            pagesQueued: crawled.telemetry.pagesQueued,
+            pagesFetched: crawled.telemetry.pagesFetched,
+            pagesSkipped: crawled.telemetry.pagesSkipped,
+            candidateCountByPage: crawled.telemetry.candidateCountByPage,
+            imageDownloadAttempts: crawled.telemetry.imageDownloadAttempts,
+            uploadSuccessCount: crawled.telemetry.uploadSuccessCount,
+            distinctHashCount: crawled.telemetry.distinctHashCount,
+            selectedImageUrls: crawled.telemetry.selectedImageUrls,
+            totalCrawlMs: crawled.telemetry.totalCrawlMs,
+            totalDownloadMs: crawled.telemetry.totalDownloadMs,
+          });
         } catch {
           fallbackUsed = true;
         }
