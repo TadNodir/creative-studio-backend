@@ -152,6 +152,7 @@ Dockerfile.worker
 Notes:
 
 - API service can continue using Railpack/NPM deploy.
+- Worker Docker pre-installs Remotion browser runtime (`npx remotion browser ensure`) and uses `REMOTION_BROWSERS_CACHE=/app/.remotion`, so preview renders do not download Chrome at runtime.
 - Worker Docker image still uses the same env vars (`DATABASE_URL`, `REDIS_URL`, R2 vars).
 
 ## Cloudflare R2 Setup

@@ -8,10 +8,21 @@ import {
   normalizeHttpUrl,
   selectBestImageCandidatesDetailed,
   type ScoredImageCandidate,
-  type DownloadedAsset,
 } from './fast-generation.js';
 
 type CrawlPage = { url: string; depth: number; priority: number };
+type CrawledUploadedAsset = {
+  assetId: string;
+  sourceUrl: string;
+  publicUrl: string;
+  r2Key: string;
+  mimeType: string;
+  contentHash?: string;
+  source: string;
+  score?: number;
+  width?: number;
+  height?: number;
+};
 
 export type UrlCrawlAcquisitionResult = {
   normalizedUrl: string;
@@ -22,7 +33,7 @@ export type UrlCrawlAcquisitionResult = {
   businessAddress?: string;
   accentColor?: string;
   logoCandidates: string[];
-  uploaded: DownloadedAsset[];
+  uploaded: CrawledUploadedAsset[];
   telemetry: {
     pagesQueued: number;
     pagesFetched: number;
@@ -32,6 +43,8 @@ export type UrlCrawlAcquisitionResult = {
     uploadSuccessCount: number;
     distinctHashCount: number;
     selectedImageUrls: string[];
+    skippedDuplicateUrls: number;
+    skippedDuplicateHashes: number;
     totalCrawlMs: number;
     totalDownloadMs: number;
   };
@@ -107,7 +120,7 @@ export async function crawlWebsiteForDistinctImages(input: {
   const candidateSeen = new Set<string>();
   const candidateQueue: ScoredImageCandidate[] = [];
   const candidateCountByPage: Array<{ url: string; count: number }> = [];
-  const uploads: DownloadedAsset[] = [];
+  const uploads: CrawledUploadedAsset[] = [];
   const uploadedHashes = new Set<string>();
   const selectedImageUrls = new Set<string>();
 
@@ -116,6 +129,8 @@ export async function crawlWebsiteForDistinctImages(input: {
   let pagesSkipped = 0;
   let imageDownloadAttempts = 0;
   let uploadSuccessCount = 0;
+  let skippedDuplicateUrls = 0;
+  let skippedDuplicateHashes = 0;
   let totalDownloadMs = 0;
   let crawlDone = false;
 
@@ -178,7 +193,10 @@ export async function crawlWebsiteForDistinctImages(input: {
     for (const candidate of candidates) {
       const normalized = normalizeCandidateUrl(candidate.url);
       if (!normalized) continue;
-      if (candidateSeen.has(normalized)) continue;
+      if (candidateSeen.has(normalized)) {
+        skippedDuplicateUrls += 1;
+        continue;
+      }
       if (shouldRejectSlideshowCandidate(candidate.url, candidate.width, candidate.height)) continue;
       candidateSeen.add(normalized);
       candidateQueue.push({ ...candidate, url: normalized });
@@ -269,16 +287,31 @@ export async function crawlWebsiteForDistinctImages(input: {
           retries: 1,
         });
         totalDownloadMs += Date.now() - downStarted;
-        if (uploadedHashes.has(uploaded.contentHash)) continue;
+        if (uploadedHashes.has(uploaded.contentHash)) {
+          skippedDuplicateHashes += 1;
+          continue;
+        }
         uploadedHashes.add(uploaded.contentHash);
-        selectedImageUrls.add(candidate.url);
+        selectedImageUrls.add(uploaded.publicUrl);
+
+        const created = await prisma.asset.create({
+          data: {
+            projectId: input.projectId,
+            type: 'image',
+            source: 'scrape',
+            originalUrl: `${candidate.source}|${candidate.url}|${uploaded.contentHash ?? ''}`,
+            r2Key: uploaded.r2Key,
+            mimeType: uploaded.mimeType,
+          },
+          select: { id: true },
+        });
         uploads.push({
+          assetId: created.id,
           sourceUrl: candidate.url,
           publicUrl: uploaded.publicUrl,
           r2Key: uploaded.r2Key,
           mimeType: uploaded.mimeType,
           contentHash: uploaded.contentHash,
-          fromCache: false,
           source: candidate.source,
           score: candidate.score,
           width: candidate.width,
@@ -301,18 +334,6 @@ export async function crawlWebsiteForDistinctImages(input: {
   await Promise.all(Array.from({ length: downloadConcurrency }, () => downloadWorker()));
 
   const uploaded = uploads.slice(0, maxImages);
-  for (const asset of uploaded) {
-    await prisma.asset.create({
-      data: {
-        projectId: input.projectId,
-        type: 'image',
-        source: 'scrape',
-        originalUrl: `${asset.source}|${asset.sourceUrl}|${asset.contentHash ?? ''}`,
-        r2Key: asset.r2Key,
-        mimeType: asset.mimeType,
-      },
-    });
-  }
 
   return {
     normalizedUrl,
@@ -333,6 +354,8 @@ export async function crawlWebsiteForDistinctImages(input: {
       uploadSuccessCount,
       distinctHashCount: uploadedHashes.size,
       selectedImageUrls: [...selectedImageUrls].slice(0, maxImages),
+      skippedDuplicateUrls,
+      skippedDuplicateHashes,
       totalCrawlMs: Math.min(Date.now() - startedAt, crawlBudgetMs),
       totalDownloadMs,
     },
@@ -395,14 +418,14 @@ function shouldRejectSlideshowCandidate(url: string, width?: number, height?: nu
   if (!/^https?:\/\//i.test(lower)) return true;
   if (isPlaceholderImageUrl(lower)) return true;
   if (lower.startsWith('data:')) return true;
-  if (/\.(svg|gif)(\?|$)/i.test(lower)) return true;
-  if (/(logo|icon|sprite|avatar|favicon|wordmark|brandmark|open_graph_logo|apple-touch-icon|mask-icon)/i.test(lower)) return true;
-  if (/(tracking|pixel|spacer)/i.test(lower)) return true;
-  if (width && height) {
-    const area = width * height;
-    if (area < 60_000) return true;
-    const ratio = width / height;
-    if (Math.abs(ratio - 1) < 0.08 && width <= 900 && height <= 900) return true;
+  if (/\.(gif)(\?|$)/i.test(lower)) return true;
+  if (/(tracking|pixel|spacer)(?:[./_-]|$)/i.test(lower)) return true;
+  if (/(logo|favicon|icon|sprite|avatar|wordmark|brandmark|open_graph_logo|apple-touch-icon|mask-icon)(?:[./_-]|$)/i.test(lower)) {
+    return true;
   }
+  const looksLikeImage =
+    /\.(png|jpe?g|svg)(\?|$)/i.test(lower) ||
+    /(format|fm|image|img|photo|media)/i.test(lower);
+  if (!looksLikeImage && width === undefined && height === undefined) return true;
   return false;
 }

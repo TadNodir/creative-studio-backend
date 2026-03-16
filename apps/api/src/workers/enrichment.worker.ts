@@ -4,6 +4,7 @@ import { makeRedisConnection } from '../lib/redis.js';
 import { ENRICHMENT_QUEUE_NAME, type EnrichmentQueueJob } from '../lib/queue.js';
 import { prisma } from '../lib/prisma.js';
 import { resolveBusiness } from '../services/business-resolver.js';
+import { getDeterministicPlaceholderImages } from '../services/placeholders.js';
 import { fetchSearchApiImagesForWebsite } from '../services/searchApiImages.js';
 import { crawlWebsiteForDistinctImages } from '../services/url-crawl-images.js';
 import {
@@ -16,6 +17,29 @@ import {
   setGenerationStatus,
   updateProjectSpecAtomic,
 } from '../services/fast-generation.js';
+
+function selectDistinctAssets<T extends { publicUrl: string; contentHash?: string }>(assets: T[], max = 6): T[] {
+  const seenUrls = new Set<string>();
+  const seenHashes = new Set<string>();
+  const out: T[] = [];
+  for (const asset of assets) {
+    if (!asset.publicUrl || isPlaceholderImageUrl(asset.publicUrl)) continue;
+    if (seenUrls.has(asset.publicUrl)) continue;
+    if (asset.contentHash && seenHashes.has(asset.contentHash)) continue;
+    seenUrls.add(asset.publicUrl);
+    if (asset.contentHash) seenHashes.add(asset.contentHash);
+    out.push(asset);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+function composeSceneUrls(realUrls: string[], placeholders: string[], count = 6): string[] {
+  const uniqueReal = [...new Set(realUrls.filter(Boolean))].filter((u) => !isPlaceholderImageUrl(u)).slice(0, count);
+  const missing = Math.max(0, count - uniqueReal.length);
+  if (missing === 0) return uniqueReal;
+  return [...uniqueReal, ...placeholders.slice(0, missing)];
+}
 
 function collectSearchApiCandidateUrls(
   candidates: Array<{ originalUrl: string; thumbnailUrl?: string }>,
@@ -76,6 +100,8 @@ export function createEnrichmentWorker() {
       }
       let accentColor = spec.tracks.bottomBanner.accentColor;
       let fallbackUsed = false;
+      let selectedAssetIds: string[] = [];
+      const placeholderImages = await getDeterministicPlaceholderImages(sourceValue, 6);
 
       if (sourceType === 'url') {
         try {
@@ -92,18 +118,42 @@ export function createEnrichmentWorker() {
             downloadTimeoutMs: 2_500,
             keyPrefix: `projects/${projectId}/enriched-images`,
           });
-          const crawledCandidates = crawled.uploaded.map((asset) => ({
-            url: asset.publicUrl,
-            source: 'img' as const,
-            score: asset.score ?? 0,
-            width: asset.width,
-            height: asset.height,
-          }));
-          candidates = selectBestImageCandidatesDetailed(
-            [...crawledCandidates, ...candidates],
-            24,
-          ).filter((candidate) => !isPlaceholderImageUrl(candidate.url));
-          fallbackUsed = crawled.uploaded.length < 6;
+          const chosen = selectDistinctAssets(crawled.uploaded, 6);
+          selectedAssetIds = chosen.map((asset) => asset.assetId);
+          if (crawled.telemetry.uploadSuccessCount > 0 && selectedAssetIds.length === 0) {
+            // eslint-disable-next-line no-console
+            console.error('[enrichment] selection:empty-after-uploads', {
+              projectId,
+              uploadSuccessCount: crawled.telemetry.uploadSuccessCount,
+              distinctHashCount: crawled.telemetry.distinctHashCount,
+              selectedAssetIds,
+            });
+          }
+          fallbackUsed = chosen.length < 6;
+          if (chosen.length > 0) {
+            const sceneUrls = composeSceneUrls(
+              chosen.map((c) => c.publicUrl),
+              placeholderImages,
+              spec.scenes.length,
+            );
+            spec.scenes = spec.scenes.map((scene, idx) => ({
+              ...scene,
+              imageUrl: sceneUrls[idx] ?? scene.imageUrl,
+            }));
+            await setGenerationMeta(projectId, {
+              realImageCount: chosen.length,
+              selectedAssetIds,
+              fallbackUsed,
+            });
+            // eslint-disable-next-line no-console
+            console.log('[enrichment] chosenImages', chosen.map((c) => ({
+              url: c.sourceUrl,
+              source: c.source,
+              score: c.score ?? 0,
+              width: c.width,
+              height: c.height,
+            })));
+          }
           if (crawled.logoCandidates[0] && !isPlaceholderImageUrl(crawled.logoCandidates[0]) && !sceneUrls.includes(crawled.logoCandidates[0])) {
             brandLogo = crawled.logoCandidates[0];
           }
@@ -121,6 +171,8 @@ export function createEnrichmentWorker() {
             uploadSuccessCount: crawled.telemetry.uploadSuccessCount,
             distinctHashCount: crawled.telemetry.distinctHashCount,
             selectedImageUrls: crawled.telemetry.selectedImageUrls,
+            skippedDuplicateUrls: crawled.telemetry.skippedDuplicateUrls,
+            skippedDuplicateHashes: crawled.telemetry.skippedDuplicateHashes,
             totalCrawlMs: crawled.telemetry.totalCrawlMs,
             totalDownloadMs: crawled.telemetry.totalDownloadMs,
           });
@@ -176,59 +228,64 @@ export function createEnrichmentWorker() {
         }
       }
 
-      const downloaded = await downloadAndUploadToR2Concurrently({
-        projectId,
-        urls: candidates,
-        keyPrefix: `projects/${projectId}/enriched-images`,
-        maxAssets: 12,
-        concurrency: 6,
-        totalBudgetMs: 8_000,
-        timeoutMsPerRequest: 2_000,
-        retries: 1,
-      });
+      let chosenCount = selectedAssetIds.length;
+      if (sourceType !== 'url') {
+        const downloaded = await downloadAndUploadToR2Concurrently({
+          projectId,
+          urls: candidates,
+          keyPrefix: `projects/${projectId}/enriched-images`,
+          maxAssets: 12,
+          concurrency: 6,
+          totalBudgetMs: 8_000,
+          timeoutMsPerRequest: 2_000,
+          retries: 1,
+        });
 
-      const chosen = downloaded
-        .filter((asset) => !isPlaceholderImageUrl(asset.publicUrl))
-        .slice(0, 6);
-      const selectedAssetIds: string[] = [];
+        const chosen = selectDistinctAssets(downloaded, 6);
 
-      if (chosen.length > 0) {
-        spec.scenes = spec.scenes.map((scene, idx) => {
-          if (!chosen[idx]) return scene;
-          return {
+        chosenCount = chosen.length;
+
+        if (chosen.length > 0) {
+          const sceneUrls = composeSceneUrls(
+            chosen.map((c) => c.publicUrl),
+            placeholderImages,
+            spec.scenes.length,
+          );
+          spec.scenes = spec.scenes.map((scene, idx) => ({
             ...scene,
-            imageUrl: chosen[idx]!.publicUrl,
-          };
-        });
-        // eslint-disable-next-line no-console
-        console.log('[enrichment] chosenImages', chosen.map((c) => ({
-          url: c.sourceUrl,
-          source: c.source,
-          score: c.score ?? 0,
-          width: c.width,
-          height: c.height,
-        })));
-        for (const asset of chosen) {
-          const created = await prisma.asset.create({
-            data: {
-              projectId,
-              type: 'image',
-              source: sourceType === 'url' ? 'scrape' : 'places',
-              originalUrl: `${asset.source}|${asset.sourceUrl}|${asset.contentHash ?? ''}`,
-              r2Key: asset.r2Key,
-              mimeType: asset.mimeType,
-            },
-            select: { id: true },
-          });
-          selectedAssetIds.push(created.id);
-        }
+            imageUrl: sceneUrls[idx] ?? scene.imageUrl,
+          }));
+          // eslint-disable-next-line no-console
+          console.log('[enrichment] chosenImages', chosen.map((c) => ({
+            url: c.sourceUrl,
+            source: c.source,
+            score: c.score ?? 0,
+            width: c.width,
+            height: c.height,
+          })));
+          for (const asset of chosen) {
+            const created = await prisma.asset.create({
+              data: {
+                projectId,
+                type: 'image',
+                source: 'places',
+                originalUrl: `${asset.source}|${asset.sourceUrl}|${asset.contentHash ?? ''}`,
+                r2Key: asset.r2Key,
+                mimeType: asset.mimeType,
+              },
+              select: { id: true },
+            });
+            selectedAssetIds.push(created.id);
+          }
 
-        await setGenerationMeta(projectId, {
-          realImageCount: chosen.length,
-          selectedAssetIds,
-          fallbackUsed,
-        });
+          await setGenerationMeta(projectId, {
+            realImageCount: chosen.length,
+            selectedAssetIds,
+            fallbackUsed,
+          });
+        }
       }
+      chosenCount = spec.scenes.filter((scene) => !isPlaceholderImageUrl(scene.imageUrl)).length;
 
       if (brandLogo) {
         const logoCandidates = sanitizeLogoCandidateUrls(
@@ -289,15 +346,16 @@ export function createEnrichmentWorker() {
         await updateProjectSpecAtomic({
           projectId,
           spec,
-          generationStatus: chosen.length >= 6 ? 'ready' : 'insufficient_assets',
+          generationStatus: chosenCount >= 6 ? 'ready' : 'ready_with_placeholders',
         });
         // eslint-disable-next-line no-console
         console.log('[enrichment] job:done', {
           projectId,
-          realImageCount: chosen.length,
+          realImageCount: chosenCount,
+          placeholderCount: Math.max(0, 6 - chosenCount),
           fallbackUsed,
           selectedAssetIds,
-          generationStatus: chosen.length >= 6 ? 'ready' : 'insufficient_assets',
+          generationStatus: chosenCount >= 6 ? 'ready' : 'ready_with_placeholders',
         });
       } catch (error) {
         await setGenerationStatus(projectId, 'failed');

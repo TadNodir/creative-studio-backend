@@ -4,7 +4,13 @@ import type { Prisma } from '@prisma/client';
 import { fetchWithRetry, assertSafeOutboundUrl } from '../lib/http.js';
 import { getEnv } from '../env.js';
 
-export type GenerationStatus = 'draft' | 'enriching' | 'ready' | 'insufficient_assets' | 'failed';
+export type GenerationStatus =
+  | 'draft'
+  | 'enriching'
+  | 'ready'
+  | 'ready_with_placeholders'
+  | 'insufficient_assets'
+  | 'failed';
 
 export type ParsedMetadata = {
   title?: string;
@@ -380,6 +386,7 @@ export async function downloadAndUploadToR2Concurrently(input: {
   const queue = [...urls];
   const results: DownloadedAsset[] = [];
   const seenContentHashes = new Set<string>();
+  const seenPublicUrls = new Set<string>();
 
   async function worker() {
     while (queue.length > 0 && results.length < maxAssets) {
@@ -393,10 +400,14 @@ export async function downloadAndUploadToR2Concurrently(input: {
         ? await deps.getCachedAsset(cacheKey)
         : await redisGetJson<{ publicUrl: string; r2Key: string; mimeType: string; contentHash?: string }>(cacheKey);
       if (cached?.publicUrl && cached?.r2Key && cached?.mimeType) {
+        if (seenPublicUrls.has(cached.publicUrl)) {
+          continue;
+        }
         if (cached.contentHash && seenContentHashes.has(cached.contentHash)) {
           continue;
         }
         if (cached.contentHash) seenContentHashes.add(cached.contentHash);
+        seenPublicUrls.add(cached.publicUrl);
         results.push({
           sourceUrl: url,
           publicUrl: cached.publicUrl,
@@ -433,7 +444,11 @@ export async function downloadAndUploadToR2Concurrently(input: {
         if (uploaded.contentHash && seenContentHashes.has(uploaded.contentHash)) {
           continue;
         }
+        if (seenPublicUrls.has(uploaded.publicUrl)) {
+          continue;
+        }
         if (uploaded.contentHash) seenContentHashes.add(uploaded.contentHash);
+        seenPublicUrls.add(uploaded.publicUrl);
         results.push({
           sourceUrl: url,
           publicUrl: uploaded.publicUrl,
@@ -498,7 +513,14 @@ export async function getGenerationStatus(projectId: string): Promise<Generation
   try {
     const redisConnection = await getRedisConnection();
     const value = await redisConnection.get(`project:status:${projectId}`);
-    if (value === 'draft' || value === 'enriching' || value === 'ready' || value === 'insufficient_assets' || value === 'failed') {
+    if (
+      value === 'draft' ||
+      value === 'enriching' ||
+      value === 'ready' ||
+      value === 'ready_with_placeholders' ||
+      value === 'insufficient_assets' ||
+      value === 'failed'
+    ) {
       return value;
     }
     return null;
@@ -846,13 +868,10 @@ function shouldRejectImageCandidate(candidate: ScoredImageCandidate): boolean {
   if (!/^https?:\/\//i.test(url)) return true;
   if (isPlaceholderImageUrl(url)) return true;
   if (url.startsWith('data:')) return true;
-  if (/\.(svg|gif)(\?|$)/i.test(url)) return true;
-  if (/(sprite|tracking|pixel|spacer|favicon|avatar|apple-touch-icon|mask-icon|open_graph_logo|wordmark|brandmark|logo)/i.test(url)) return true;
-  const area = (candidate.width ?? 0) * (candidate.height ?? 0);
-  if (area > 0 && area < 60_000) return true;
-  if (candidate.width && candidate.height) {
-    const ratio = candidate.width / candidate.height;
-    if (Math.abs(ratio - 1) < 0.08 && candidate.width <= 900 && candidate.height <= 900) return true;
+  if (/\.(gif)(\?|$)/i.test(url)) return true;
+  if (/(tracking|pixel|spacer)(?:[./_-]|$)/i.test(url)) return true;
+  if (/(favicon|sprite|avatar|apple-touch-icon|mask-icon|open_graph_logo|wordmark|brandmark|logo)(?:[./_-]|$)/i.test(url)) {
+    return true;
   }
   return false;
 }

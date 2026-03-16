@@ -211,15 +211,16 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
   if (crawl.logoCandidates[0]) logoUrl = crawl.logoCandidates[0];
   if (crawl.accentColor) accentColor = normalizeHexColor(crawl.accentColor) ?? accentColor;
 
-  const selectedAssets = crawl.uploaded
-    .filter((entry) => !isPlaceholderImageUrl(entry.publicUrl))
-    .slice(0, 6);
-  const selectedAssetIds = await prisma.asset.findMany({
-    where: { projectId: project.id, type: 'image', source: 'scrape' },
-    orderBy: { createdAt: 'desc' },
-    take: selectedAssets.length,
-    select: { id: true },
-  }).then((rows) => rows.map((r) => r.id).reverse());
+  const selectedAssets = selectDistinctRealAssets(crawl.uploaded, 6);
+  const selectedAssetIds = selectedAssets.map((entry) => entry.assetId);
+  if (crawl.telemetry.uploadSuccessCount > 0 && selectedAssetIds.length === 0) {
+    console.error('[generation] selection:empty-after-uploads', {
+      projectId: project.id,
+      uploadSuccessCount: crawl.telemetry.uploadSuccessCount,
+      distinctHashCount: crawl.telemetry.distinctHashCount,
+      selectedAssetIds,
+    });
+  }
   chosenDebug = selectedAssets.map((entry) => ({
     url: entry.sourceUrl,
     source: entry.source,
@@ -229,10 +230,10 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
   }));
 
   const selectedUrls = selectedAssets.map((entry) => entry.publicUrl);
-  const hasReadyRealImages = selectedUrls.length >= 6;
-  const imageUrlsForSpec = hasReadyRealImages
-    ? selectedUrls.slice(0, 6)
-    : [...selectedUrls, ...fallbackImages.slice(0, Math.max(0, 6 - selectedUrls.length))];
+  const imageUrlsForSpec = composeSceneImageUrls(selectedUrls, fallbackImages, 6);
+  const realImageCount = imageUrlsForSpec.filter((u) => !isPlaceholderImageUrl(u)).length;
+  const hasReadyRealImages = realImageCount >= 6;
+  const placeholderCount = Math.max(0, 6 - realImageCount);
 
   const resolvedLogoUrl = await resolveAndUploadProjectLogo({
     projectId: project.id,
@@ -255,30 +256,15 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
   projectSpecSchema.parse(spec);
   await assertProjectSpecMediaUrlsSafe(spec);
 
-  for (const asset of selectedAssets) {
-    const created = await prisma.asset.create({
-      data: {
-        projectId: project.id,
-        type: 'image',
-        source: 'scrape',
-        originalUrl: `${asset.source}|${asset.sourceUrl}|${asset.contentHash ?? ''}`,
-        r2Key: asset.r2Key,
-        mimeType: asset.mimeType,
-      },
-      select: { id: true },
-    });
-    selectedAssetIds.push(created.id);
-  }
-
   await updateProjectSpecAtomic({
     projectId: project.id,
     spec,
-    generationStatus: hasReadyRealImages ? 'draft' : 'insufficient_assets',
+    generationStatus: hasReadyRealImages ? 'draft' : 'ready_with_placeholders',
   });
   await setGenerationMeta(project.id, {
-    realImageCount: selectedUrls.length,
+    realImageCount,
     selectedAssetIds,
-    fallbackUsed: !hasReadyRealImages,
+    fallbackUsed: placeholderCount > 0,
   });
   await enrichmentQueue.add(`enrich:url:${project.id}`, {
     projectId: project.id,
@@ -299,14 +285,18 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     imageDownloadAttempts: crawl.telemetry.imageDownloadAttempts,
     uploadSuccessCount: crawl.telemetry.uploadSuccessCount,
     distinctHashCount: crawl.telemetry.distinctHashCount,
+    skippedDuplicateUrls: crawl.telemetry.skippedDuplicateUrls,
+    skippedDuplicateHashes: crawl.telemetry.skippedDuplicateHashes,
     totalCrawlMs: crawl.telemetry.totalCrawlMs,
     totalDownloadMs: crawl.telemetry.totalDownloadMs,
+    totalGenerationMs: Date.now() - startedAt,
     selectedImageUrls: crawl.telemetry.selectedImageUrls,
-    fallbackUsed: !hasReadyRealImages,
-    selectedImageCount: selectedUrls.length,
+    fallbackUsed: placeholderCount > 0,
+    selectedImageCount: realImageCount,
     imageCount: spec.scenes.length,
+    placeholderCount,
     selectedAssetIds,
-    generationStatus: hasReadyRealImages ? 'draft' : 'insufficient_assets',
+    generationStatus: hasReadyRealImages ? 'draft' : 'ready_with_placeholders',
     chosenImages: chosenDebug,
   });
 
@@ -379,9 +369,7 @@ export async function generateProjectFromBusiness(input: { query?: string; place
       retries: 1,
     })
     : [];
-  const selectedAssets = downloaded
-    .filter((asset) => !isPlaceholderImageUrl(asset.publicUrl))
-    .slice(0, 6);
+  const selectedAssets = selectDistinctRealAssets(downloaded, 6);
   const selectedUrls = selectedAssets.map((asset) => asset.publicUrl);
   const selectedAssetIds: string[] = [];
   for (const asset of selectedAssets) {
@@ -399,10 +387,10 @@ export async function generateProjectFromBusiness(input: { query?: string; place
     selectedAssetIds.push(created.id);
   }
 
-  const hasReadyRealImages = selectedUrls.length >= 6;
-  const imageUrlsForSpec = hasReadyRealImages
-    ? selectedUrls.slice(0, 6)
-    : [...selectedUrls, ...fallbackImages.slice(0, Math.max(0, 6 - selectedUrls.length))];
+  const imageUrlsForSpec = composeSceneImageUrls(selectedUrls, fallbackImages, 6);
+  const realImageCount = imageUrlsForSpec.filter((u) => !isPlaceholderImageUrl(u)).length;
+  const hasReadyRealImages = realImageCount >= 6;
+  const placeholderCount = Math.max(0, 6 - realImageCount);
 
   const resolvedLogoUrl = await resolveAndUploadProjectLogo({
     projectId: project.id,
@@ -426,12 +414,12 @@ export async function generateProjectFromBusiness(input: { query?: string; place
   await updateProjectSpecAtomic({
     projectId: project.id,
     spec,
-    generationStatus: hasReadyRealImages ? 'draft' : 'insufficient_assets',
+    generationStatus: hasReadyRealImages ? 'draft' : 'ready_with_placeholders',
   });
   await setGenerationMeta(project.id, {
-    realImageCount: selectedUrls.length,
+    realImageCount,
     selectedAssetIds,
-    fallbackUsed: selectedUrls.length < 6,
+    fallbackUsed: placeholderCount > 0,
   });
   await enrichmentQueue.add(`enrich:business:${project.id}`, {
     projectId: project.id,
@@ -444,9 +432,10 @@ export async function generateProjectFromBusiness(input: { query?: string; place
     placeId: input.placeId ?? null,
     query: input.query ?? null,
     imageCount: spec.scenes.length,
-    realImageCount: selectedUrls.length,
+    realImageCount,
+    placeholderCount,
     selectedAssetIds,
-    generationStatus: hasReadyRealImages ? 'draft' : 'insufficient_assets',
+    generationStatus: hasReadyRealImages ? 'draft' : 'ready_with_placeholders',
   });
 
   const renderJobId = await createRenderJobAndQueue(project.id, 'preview');
@@ -473,17 +462,18 @@ export async function getProjectWithRelations(projectId: string) {
 }
 
 export async function getProjectGenerationStatus(projectId: string): Promise<{
-  generationStatus: 'draft' | 'enriching' | 'ready' | 'insufficient_assets' | 'failed';
+  generationStatus: 'draft' | 'enriching' | 'ready' | 'ready_with_placeholders' | 'insufficient_assets' | 'failed';
   lastUpdatedAt: string;
   voiceReady: boolean;
   imagesReady: boolean;
   realImageCount: number;
+  placeholderCount: number;
   selectedAssetIds: string[];
   fallbackUsed: boolean;
 }> {
   const project = await prisma.project.findUnique({
     where: { id: projectId },
-    select: { id: true, updatedAt: true, specJson: true, sourceType: true },
+    select: { id: true, updatedAt: true, specJson: true },
   });
   if (!project) throw new AppError(404, 'Project not found');
   const status = await getGenerationStatus(projectId);
@@ -495,15 +485,17 @@ export async function getProjectGenerationStatus(projectId: string): Promise<{
   const sceneReal = parsed.success
     ? parsed.data.scenes.filter((scene) => !isPlaceholderSceneUrl(scene.imageUrl)).length
     : 0;
+  const scenePlaceholderCount = parsed.success
+    ? parsed.data.scenes.filter((scene) => isPlaceholderSceneUrl(scene.imageUrl)).length
+    : 0;
   const realImageCount = Math.max(sceneReal, meta?.realImageCount ?? 0);
   const hasSixSceneSlots = parsed.success
     ? parsed.data.scenes.length >= 6 && parsed.data.scenes.every((scene) => Boolean(scene.imageUrl?.trim()))
     : false;
-  // URL flow remains strict: require 6 real images.
-  // Google Places flow can complete with placeholders if the place provides too few photos.
-  const imagesReady = project.sourceType === 'business' ? hasSixSceneSlots : realImageCount >= 6;
-  const resolvedStatus = status ?? (imagesReady ? 'ready' : 'insufficient_assets');
-  const effectiveStatus: 'draft' | 'enriching' | 'ready' | 'insufficient_assets' | 'failed' =
+  // Rendering must continue even with placeholders as long as timeline has six usable scene slots.
+  const imagesReady = hasSixSceneSlots;
+  const resolvedStatus = status ?? (imagesReady ? 'ready' : 'ready_with_placeholders');
+  const effectiveStatus: 'draft' | 'enriching' | 'ready' | 'ready_with_placeholders' | 'insufficient_assets' | 'failed' =
     resolvedStatus === 'failed'
       ? 'failed'
       : imagesReady && voiceReady
@@ -517,6 +509,7 @@ export async function getProjectGenerationStatus(projectId: string): Promise<{
     voiceReady,
     imagesReady,
     realImageCount,
+    placeholderCount: scenePlaceholderCount,
     selectedAssetIds: meta?.selectedAssetIds ?? [],
     fallbackUsed: meta?.fallbackUsed ?? false,
   };
@@ -844,6 +837,32 @@ function normalizeHexColor(input: string | undefined): string | undefined {
     return `#${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}`.toUpperCase();
   }
   return undefined;
+}
+
+function selectDistinctRealAssets<T extends { publicUrl: string; contentHash?: string }>(
+  assets: T[],
+  maxCount: number,
+): T[] {
+  const seenUrls = new Set<string>();
+  const seenHashes = new Set<string>();
+  const out: T[] = [];
+  for (const asset of assets) {
+    if (!asset.publicUrl || isPlaceholderImageUrl(asset.publicUrl)) continue;
+    if (seenUrls.has(asset.publicUrl)) continue;
+    if (asset.contentHash && seenHashes.has(asset.contentHash)) continue;
+    seenUrls.add(asset.publicUrl);
+    if (asset.contentHash) seenHashes.add(asset.contentHash);
+    out.push(asset);
+    if (out.length >= maxCount) break;
+  }
+  return out;
+}
+
+function composeSceneImageUrls(realUrls: string[], placeholders: string[], count = 6): string[] {
+  const uniqueReal = [...new Set(realUrls.filter(Boolean))].filter((u) => !isPlaceholderImageUrl(u)).slice(0, count);
+  const remaining = Math.max(0, count - uniqueReal.length);
+  if (remaining === 0) return uniqueReal;
+  return [...uniqueReal, ...placeholders.slice(0, remaining)];
 }
 
 function isPlaceholderSceneUrl(url: string): boolean {
