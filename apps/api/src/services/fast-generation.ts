@@ -230,6 +230,31 @@ export function extractOgAndJsonLd(html: string, baseUrl: string): ParsedMetadat
     }
   });
 
+  // Scrape <picture><source srcset> — modern responsive images often only appear here.
+  $('picture source, source[srcset]').each((_, el) => {
+    const srcset = $(el).attr('srcset') || $(el).attr('data-srcset');
+    for (const srcsetUrl of parseSrcsetUrls(srcset, base)) {
+      imgCandidates.push(scoreImageCandidate({ url: srcsetUrl, source: 'img' }));
+    }
+    const src = $(el).attr('src') || $(el).attr('data-src');
+    const abs = absolutizeUrl(src, base);
+    if (abs && /^https?:/i.test(abs)) {
+      imgCandidates.push(scoreImageCandidate({ url: abs, source: 'img' }));
+    }
+  });
+
+  // Scrape lazy-loaded background images stored in data attributes.
+  $('[data-bg], [data-background-image], [data-background]').each((_, el) => {
+    const bg =
+      $(el).attr('data-bg') ||
+      $(el).attr('data-background-image') ||
+      $(el).attr('data-background');
+    const abs = absolutizeUrl(bg, base);
+    if (abs && /^https?:/i.test(abs)) {
+      imgCandidates.push(scoreImageCandidate({ url: abs, source: 'img' }));
+    }
+  });
+
   for (const rawUrl of extractInlineImageUrls(html, base)) {
     imgCandidates.push(scoreImageCandidate({ url: rawUrl, source: 'img' }));
   }

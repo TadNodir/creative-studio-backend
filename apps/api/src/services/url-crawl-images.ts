@@ -133,6 +133,7 @@ export async function crawlWebsiteForDistinctImages(input: {
   let skippedDuplicateHashes = 0;
   let totalDownloadMs = 0;
   let crawlDone = false;
+  let fetchingWorkers = 0;
 
   const crawlDeadline = startedAt + crawlBudgetMs;
 
@@ -208,12 +209,19 @@ export async function crawlWebsiteForDistinctImages(input: {
       if (Date.now() >= crawlDeadline) return;
       if (uploads.length >= maxImages) return;
       if (pagesFetched >= maxPages) return;
-      if (pageQueue.length === 0) return;
+
+      if (pageQueue.length === 0) {
+        // Wait if another worker is still fetching (it may enqueue new pages).
+        if (fetchingWorkers === 0) return;
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        continue;
+      }
 
       pageQueue.sort((a, b) => b.priority - a.priority);
       const current = pageQueue.shift();
-      if (!current) return;
+      if (!current) continue;
       pagesFetched += 1;
+      fetchingWorkers += 1;
 
       try {
         const response = await fetchWithRetry(current.url, {
@@ -263,6 +271,8 @@ export async function crawlWebsiteForDistinctImages(input: {
         });
       } catch {
         pagesSkipped += 1;
+      } finally {
+        fetchingWorkers -= 1;
       }
     }
   }
@@ -424,7 +434,7 @@ function shouldRejectSlideshowCandidate(url: string, width?: number, height?: nu
     return true;
   }
   const looksLikeImage =
-    /\.(png|jpe?g|svg)(\?|$)/i.test(lower) ||
+    /\.(png|jpe?g|webp|avif|jfif)(\?|$)/i.test(lower) ||
     /(format|fm|image|img|photo|media)/i.test(lower);
   if (!looksLikeImage && width === undefined && height === undefined) return true;
   return false;
