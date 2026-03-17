@@ -259,7 +259,7 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
   await updateProjectSpecAtomic({
     projectId: project.id,
     spec,
-    generationStatus: hasReadyRealImages ? 'draft' : 'ready_with_placeholders',
+    generationStatus: 'draft',
   });
   await setGenerationMeta(project.id, {
     realImageCount,
@@ -296,7 +296,7 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     imageCount: spec.scenes.length,
     placeholderCount,
     selectedAssetIds,
-    generationStatus: hasReadyRealImages ? 'draft' : 'ready_with_placeholders',
+    generationStatus: 'draft',
     chosenImages: chosenDebug,
   });
 
@@ -495,10 +495,15 @@ export async function getProjectGenerationStatus(projectId: string): Promise<{
   // Rendering must continue even with placeholders as long as timeline has six usable scene slots.
   const imagesReady = hasSixSceneSlots;
   const resolvedStatus = status ?? (imagesReady ? 'ready' : 'ready_with_placeholders');
+  // Only promote to 'ready' when enrichment has explicitly finished (resolvedStatus === 'ready')
+  // AND both voice and images are available. Preserve 'enriching' so the processing page
+  // keeps waiting instead of navigating with placeholder images.
   const effectiveStatus: 'draft' | 'enriching' | 'ready' | 'ready_with_placeholders' | 'insufficient_assets' | 'failed' =
     resolvedStatus === 'failed'
       ? 'failed'
-      : imagesReady && voiceReady
+      : resolvedStatus === 'enriching'
+      ? 'enriching'
+      : resolvedStatus === 'ready' && imagesReady && voiceReady
       ? 'ready'
       : resolvedStatus === 'ready'
       ? 'enriching'
