@@ -76,7 +76,7 @@ export async function fetchHtmlWithBudget(
     timeoutMs,
     retries: 1,
     headers: {
-      'user-agent': 'Mozilla/5.0 (compatible; VibeStudioBot/1.0)',
+      'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
       accept: 'text/html,application/xhtml+xml',
     },
   });
@@ -101,7 +101,7 @@ export async function preflightUrl(inputUrl: string): Promise<{
   await assertSafeOutboundUrl(normalizedUrl);
   const commonHeaders = {
     accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
-    'user-agent': 'Mozilla/5.0 (compatible; VibeStudioBot/1.0)',
+    'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
   };
   let response: Response;
   try {

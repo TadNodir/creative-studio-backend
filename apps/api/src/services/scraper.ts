@@ -22,8 +22,8 @@ export async function scrapeWebsiteMetadata(inputUrl: string): Promise<UrlScrape
     timeoutMs: 10_000,
     retries: 1,
     headers: {
-      'user-agent': 'Mozilla/5.0 (compatible; VibeStudioBot/1.0)',
-      accept: 'text/html,application/xhtml+xml',
+      'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+      accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     },
   });
 
