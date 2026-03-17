@@ -10,7 +10,7 @@ import { RENDER_QUEUE_NAME, type RenderQueueJob } from '../lib/queue.js';
 import { prisma } from '../lib/prisma.js';
 import { mimeTypeToExt, uploadBufferToR2 } from '../lib/r2.js';
 import { hasElevenLabsConfig, synthesizeVoiceWithElevenLabs } from '../services/ai-voice.js';
-import { ensureStockPlaceholders } from '../services/placeholders.js';
+import { ensureStockMusicAssets, ensureStockPlaceholders } from '../services/placeholders.js';
 import { renderProjectSpecToMp4 } from '../services/remotion-renderer.js';
 import { assertProjectSpecMediaUrlsSafe } from '../services/spec-security.js';
 
@@ -36,7 +36,8 @@ export function createRenderWorker() {
         if (!project) throw new Error(`Project ${projectId} not found`);
 
         const parsedSpec = projectSpecSchema.parse(project.specJson);
-        const spec = await ensureVoiceForRender(projectId, parsedSpec, kind);
+        const specWithVoice = await ensureVoiceForRender(projectId, parsedSpec, kind);
+        const spec = await ensureMusicForRender(specWithVoice);
         await assertProjectSpecMediaUrlsSafe(spec);
         // eslint-disable-next-line no-console
         console.log('[worker] render:start', {
@@ -263,6 +264,23 @@ async function waitForBackgroundVoiceAsset(projectId: string, timeoutMs: number)
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function ensureMusicForRender(spec: ProjectSpec): Promise<ProjectSpec> {
+  if (!spec.tracks.music.enabled) return spec;
+  if (spec.tracks.music.assetUrl) return spec;
+
+  try {
+    const stockUrls = await ensureStockMusicAssets();
+    const assetUrl = stockUrls[spec.tracks.music.category];
+    if (!assetUrl) return spec;
+    return {
+      ...spec,
+      tracks: { ...spec.tracks, music: { ...spec.tracks.music, assetUrl } },
+    };
+  } catch {
+    return spec;
+  }
 }
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {

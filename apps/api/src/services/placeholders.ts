@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { objectExistsInR2, uploadBufferToR2 } from '../lib/r2.js';
 
 const PLACEHOLDER_COLORS = ['#0f172a', '#1d4ed8', '#047857', '#b45309', '#be185d', '#7c3aed', '#0f766e', '#c2410c'];
@@ -49,4 +51,39 @@ export async function getDeterministicPlaceholderImages(seed: string, count: num
     out.push(stock[(hash[i % hash.length] + i) % stock.length]);
   }
   return out;
+}
+
+// Maps frontend category names to their resource filenames
+const STOCK_MUSIC_FILES: Record<string, string> = {
+  Acoustic: 'Acoustic.mp3',
+  Afrobeats: 'Afrobeats.mp3',
+  Chill: 'Chill.mp3',
+  Christmas: 'Christmas.mp3',
+  Corporate: 'Corporate.mp3',
+  Electro: 'Electro.mp3',
+  Latin: 'Latin.mp3',
+  Rock: 'Rock.mp3',
+};
+
+let cachedMusicUrls: Record<string, string> | null = null;
+
+export async function ensureStockMusicAssets(): Promise<Record<string, string>> {
+  if (cachedMusicUrls) return cachedMusicUrls;
+
+  const resourcesDir = resolve(process.cwd(), 'src', 'resources');
+  const urls: Record<string, string> = {};
+
+  for (const [category, filename] of Object.entries(STOCK_MUSIC_FILES)) {
+    const key = `seed/music/${filename.toLowerCase()}`;
+    const exists = await objectExistsInR2(key);
+    if (!exists) {
+      const filePath = resolve(resourcesDir, filename);
+      const buffer = await readFile(filePath);
+      await uploadBufferToR2(buffer, key, 'audio/mpeg');
+    }
+    urls[category] = `${process.env.R2_PUBLIC_BASE_URL!.replace(/\/$/, '')}/${key}`;
+  }
+
+  cachedMusicUrls = urls;
+  return urls;
 }

@@ -199,9 +199,13 @@ const EndScreen: React.FC<{ spec: ProjectSpec; qrEnabled: boolean; qrTargetUrl: 
       >
         <LogoBadge logoUrl={t.logoUrl} accentColor={t.accentColor} size={180} />
         <div style={{ flex: 1 }}>
-          <div style={{ fontSize: 56, fontWeight: 800, marginBottom: 12 }}>{t.companyName || 'Business'}</div>
-          <div style={{ fontSize: 28, opacity: 0.95, marginBottom: 8 }}>{t.address}</div>
-          <div style={{ fontSize: 28, opacity: 0.95, marginBottom: 8 }}>{t.phone}</div>
+          <div style={{ fontSize: 56, fontWeight: 800, marginBottom: 12, color: '#fff' }}>{t.companyName || 'Business'}</div>
+          {(t.address || spec.tracks.bottomBanner.address) ? (
+            <div style={{ fontSize: 28, opacity: 0.95, marginBottom: 8, color: '#fff' }}>{t.address || spec.tracks.bottomBanner.address}</div>
+          ) : null}
+          {(t.phone || spec.tracks.bottomBanner.phone) ? (
+            <div style={{ fontSize: 28, opacity: 0.95, marginBottom: 8, color: '#fff' }}>{t.phone || spec.tracks.bottomBanner.phone}</div>
+          ) : null}
           <div style={{ fontSize: 30, color: t.accentColor, fontWeight: 700 }}>{t.websiteUrl}</div>
         </div>
         {qrEnabled ? (

@@ -60,8 +60,8 @@ export async function buildInitialProjectSpec(input: SpecSeedInput): Promise<Pro
       music: {
         enabled: true,
         category: 'Corporate',
-        trackName: 'Uplifting Dreams',
-        volume: 65,
+        trackName: 'Corporate',
+        volume: 20,
       },
       voice: {
         enabled: true,
