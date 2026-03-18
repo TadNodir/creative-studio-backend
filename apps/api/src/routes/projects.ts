@@ -19,6 +19,7 @@ import {
 import { suggestBusinessCandidates } from '../services/business-resolver.js';
 import { preflightUrl } from '../services/fast-generation.js';
 import { coerceProjectSpec, serializeAsset, serializeRender } from '../services/serializers.js';
+import { ensureStockMusicAssets } from '../services/placeholders.js';
 
 const generateUrlBodySchema = z.object({
   url: z.string().trim().min(1).max(2048),
@@ -69,6 +70,13 @@ const uploadMaxBytes: Record<'logo' | 'image' | 'music', number> = {
 };
 
 export const projectRoutes: FastifyPluginAsync = async (fastify) => {
+  fastify.get('/api/music/stock', {
+    config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+  }, async (_request, reply) => {
+    const urls = await ensureStockMusicAssets();
+    return reply.send({ urls });
+  });
+
   fastify.post('/api/url/preflight', {
     config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
   }, async (request, reply) => {
