@@ -47,7 +47,7 @@ export const VibeStudioComposition: React.FC<{ spec: ProjectSpec }> = ({ spec })
         <Audio src={spec.tracks.music.assetUrl} volume={Math.max(0, Math.min(1, spec.tracks.music.volume / 100))} />
       ) : null}
 
-      {spec.tracks.voice.enabled && spec.tracks.voice.ttsAssetUrl ? <Audio src={spec.tracks.voice.ttsAssetUrl} volume={1} /> : null}
+      {spec.tracks.voice.enabled && spec.tracks.voice.ttsAssetUrl ? <Audio src={spec.tracks.voice.ttsAssetUrl} volume={0.85} /> : null}
     </AbsoluteFill>
   );
 };
