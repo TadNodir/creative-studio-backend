@@ -174,55 +174,88 @@ const EndScreen: React.FC<{ spec: ProjectSpec; qrEnabled: boolean; qrTargetUrl: 
 }) => {
   const t = spec.tracks.endScreen;
   const data = encodeURIComponent((qrTargetUrl || 'https://example.com').trim());
-  const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=280x280&margin=0&format=png&data=${data}`;
+  const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=0&format=png&data=${data}`;
+  const address = t.address || spec.tracks.bottomBanner.address;
+  const phone = t.phone || spec.tracks.bottomBanner.phone;
   return (
     <AbsoluteFill
       style={{
-        background: 'rgba(3, 7, 18, 0.82)',
+        background: 'rgba(0, 0, 0, 0.52)',
         justifyContent: 'center',
         alignItems: 'center',
-        padding: 80,
       }}
     >
       <div
         style={{
-          width: '100%',
-          maxWidth: 1200,
-          background: 'rgba(15, 23, 42, 0.85)',
-          borderRadius: 28,
-          border: `2px solid ${t.accentColor}`,
-          padding: 48,
+          position: 'relative',
+          width: 900,
+          background: 'rgba(255, 255, 255, 0.97)',
+          borderRadius: 24,
+          padding: '40px 44px 36px',
           display: 'flex',
-          gap: 32,
+          gap: 28,
           alignItems: 'center',
+          boxShadow: '0 24px 64px rgba(0,0,0,0.45)',
         }}
       >
-        <LogoBadge logoUrl={t.logoUrl} accentColor={t.accentColor} size={180} />
-        <div style={{ flex: 1 }}>
-          <div style={{ fontSize: 56, fontWeight: 800, marginBottom: 12, color: '#fff' }}>{t.companyName || 'Business'}</div>
-          {(t.address || spec.tracks.bottomBanner.address) ? (
-            <div style={{ fontSize: 28, opacity: 0.95, marginBottom: 8, color: '#fff' }}>{t.address || spec.tracks.bottomBanner.address}</div>
-          ) : null}
-          {(t.phone || spec.tracks.bottomBanner.phone) ? (
-            <div style={{ fontSize: 28, opacity: 0.95, marginBottom: 8, color: '#fff' }}>{t.phone || spec.tracks.bottomBanner.phone}</div>
-          ) : null}
-          <div style={{ fontSize: 30, color: t.accentColor, fontWeight: 700 }}>{t.websiteUrl}</div>
-        </div>
+        {/* QR code — top-right corner of the card */}
         {qrEnabled ? (
           <div
             style={{
-              width: 158,
-              height: 158,
-              borderRadius: 16,
-              background: 'rgba(255,255,255,0.96)',
-              padding: 10,
-              boxShadow: '0 8px 20px rgba(0,0,0,0.25)',
-              flexShrink: 0,
+              position: 'absolute',
+              top: 20,
+              right: 20,
+              width: 88,
+              height: 88,
+              background: '#fff',
+              borderRadius: 10,
+              padding: 6,
+              border: '1px solid rgba(0,0,0,0.1)',
             }}
           >
-            <Img src={qrSrc} style={{ width: '100%', height: '100%', objectFit: 'contain', borderRadius: 8 }} />
+            <Img src={qrSrc} style={{ width: '100%', height: '100%', objectFit: 'contain', borderRadius: 6 }} />
           </div>
         ) : null}
+
+        {/* Logo */}
+        <div
+          style={{
+            width: 100,
+            height: 100,
+            borderRadius: 14,
+            flexShrink: 0,
+            border: `2px solid ${t.accentColor}`,
+            background: 'rgba(0,0,0,0.04)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            overflow: 'hidden',
+          }}
+        >
+          {t.logoUrl ? (
+            <Img src={t.logoUrl} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+          ) : (
+            <div style={{ fontSize: 22, fontWeight: 800, color: t.accentColor }}>LOGO</div>
+          )}
+        </div>
+
+        {/* Info */}
+        <div style={{ flex: 1, paddingRight: qrEnabled ? 100 : 0 }}>
+          <div style={{ fontSize: 36, fontWeight: 800, color: '#111827', lineHeight: 1.2, marginBottom: 10 }}>
+            {t.companyName || 'Business'}
+          </div>
+          {address ? (
+            <div style={{ fontSize: 19, color: '#6b7280', marginBottom: 4 }}>{address}</div>
+          ) : null}
+          {phone ? (
+            <div style={{ fontSize: 19, color: '#6b7280', marginBottom: 4 }}>{phone}</div>
+          ) : null}
+          {t.websiteUrl ? (
+            <div style={{ fontSize: 21, color: t.accentColor, fontWeight: 600, marginTop: 8 }}>{t.websiteUrl}</div>
+          ) : null}
+          {/* Accent bar */}
+          <div style={{ marginTop: 16, height: 4, borderRadius: 2, background: t.accentColor, width: '55%' }} />
+        </div>
       </div>
     </AbsoluteFill>
   );
