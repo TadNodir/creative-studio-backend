@@ -52,6 +52,7 @@ export async function buildInitialProjectSpec(input: SpecSeedInput): Promise<Pro
         websiteUrl,
         logoUrl: input.logoUrl ?? '',
         accentColor: '#0EA5E9',
+        backgroundImageUrl: imagePool[sceneCount - 1] ?? '',
       },
       qrCode: {
         enabled: true,

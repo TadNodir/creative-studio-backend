@@ -313,6 +313,13 @@ export function createEnrichmentWorker() {
         }
       }
 
+      // Use the last scene image as the end screen background so the card
+      // has a real photo behind it rather than a plain black fill.
+      const lastSceneImageUrl = spec.scenes[spec.scenes.length - 1]?.imageUrl;
+      if (lastSceneImageUrl) {
+        spec.tracks.endScreen.backgroundImageUrl = lastSceneImageUrl;
+      }
+
       if (brandLogo) {
         spec.tracks.bottomBanner.logoUrl = brandLogo;
         spec.tracks.endScreen.logoUrl = brandLogo;

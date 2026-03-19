@@ -22,7 +22,9 @@ const bannerTrackSchema = z.object({
   accentColor: z.string(),
 });
 
-const endScreenTrackSchema = bannerTrackSchema;
+const endScreenTrackSchema = bannerTrackSchema.extend({
+  backgroundImageUrl: z.string().optional(),
+});
 
 const qrCodeTrackSchema = z.object({
   enabled: z.boolean(),

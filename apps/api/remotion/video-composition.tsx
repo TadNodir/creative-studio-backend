@@ -177,25 +177,35 @@ const EndScreen: React.FC<{ spec: ProjectSpec; qrEnabled: boolean; qrTargetUrl: 
   const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=0&format=png&data=${data}`;
   const address = t.address || spec.tracks.bottomBanner.address;
   const phone = t.phone || spec.tracks.bottomBanner.phone;
+  const bgUrl = t.backgroundImageUrl || spec.scenes[spec.scenes.length - 1]?.imageUrl;
   return (
-    <AbsoluteFill
-      style={{
-        background: 'rgba(0, 0, 0, 0.52)',
-        justifyContent: 'center',
-        alignItems: 'center',
-      }}
-    >
+    <AbsoluteFill style={{ overflow: 'hidden' }}>
+      {/* Background: photo or dark fallback */}
+      {bgUrl ? (
+        <Img src={bgUrl} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+      ) : (
+        <AbsoluteFill style={{ background: '#0f172a' }} />
+      )}
+      {/* Darkening overlay for legibility */}
+      <AbsoluteFill style={{ background: 'rgba(0, 0, 0, 0.48)' }} />
+      {/* Centered info card */}
+      <AbsoluteFill
+        style={{
+          justifyContent: 'center',
+          alignItems: 'center',
+        }}
+      >
       <div
         style={{
           position: 'relative',
           width: 900,
-          background: 'rgba(255, 255, 255, 0.97)',
+          background: '#ffffff',
           borderRadius: 24,
           padding: '40px 44px 36px',
           display: 'flex',
           gap: 28,
           alignItems: 'center',
-          boxShadow: '0 24px 64px rgba(0,0,0,0.45)',
+          boxShadow: '0 24px 64px rgba(0,0,0,0.55)',
         }}
       >
         {/* QR code — top-right corner of the card */}
@@ -257,6 +267,7 @@ const EndScreen: React.FC<{ spec: ProjectSpec; qrEnabled: boolean; qrTargetUrl: 
           <div style={{ marginTop: 16, height: 4, borderRadius: 2, background: t.accentColor, width: '55%' }} />
         </div>
       </div>
+      </AbsoluteFill>
     </AbsoluteFill>
   );
 };

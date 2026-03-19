@@ -28,6 +28,7 @@ export interface EndScreenTrack {
   websiteUrl: string;
   logoUrl: string;
   accentColor: string;
+  backgroundImageUrl?: string;
 }
 
 export interface QRCodeTrack {
