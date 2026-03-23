@@ -74,7 +74,15 @@ export async function scrapePageWithPlaywright(
   const maxCandidates = options?.maxCandidates ?? 30;
 
   const browser = await acquireBrowser();
-  const page = await browser.newPage();
+  // Use a fresh context per scrape so the UA and cookies don't bleed across jobs.
+  // A realistic desktop UA is critical — sites return blank pages to headless bots.
+  const context = await browser.newContext({
+    userAgent:
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+    viewport: { width: 1920, height: 1080 },
+    extraHTTPHeaders: { 'Accept-Language': 'en-US,en;q=0.9' },
+  });
+  const page = await context.newPage();
 
   try {
     // Block fonts, media, stylesheets — but never images
@@ -86,22 +94,35 @@ export async function scrapePageWithPlaywright(
       return route.continue();
     });
 
-    await page.setViewportSize({ width: 1920, height: 1080 });
-
-    // Navigate — prefer networkidle but fall through on timeout
+    // Use 'load' (not 'networkidle') — modern SPAs never reach networkidle due to
+    // continuous polling/analytics, causing a timeout before React/Vue renders any DOM.
+    const navTimeoutMs = Math.max(2_000, totalTimeoutMs - 3_000);
+    let navSucceeded = false;
     try {
-      await page.goto(url, {
-        timeout: Math.max(1_000, totalTimeoutMs - 2_000),
-        waitUntil: 'networkidle',
-      });
+      await page.goto(url, { timeout: navTimeoutMs, waitUntil: 'load' });
+      navSucceeded = true;
     } catch {
-      // Timeout or navigation error — proceed with whatever the page has rendered
+      // Timeout or navigation error — proceed with whatever has rendered so far
       try {
-        await page.waitForLoadState('domcontentloaded', { timeout: 3_000 });
+        await page.waitForLoadState('domcontentloaded', { timeout: 2_000 });
       } catch {
-        // Page may still be partially loaded — carry on
+        // carry on regardless
       }
     }
+
+    // Give JS frameworks time to hydrate / render images into the DOM.
+    // Longer wait on failure because domcontentloaded fires before React renders.
+    await page.waitForTimeout(navSucceeded ? 1_500 : 2_500).catch(() => {});
+
+    // Scroll halfway down to trigger above-the-fold lazy loaders
+    await page.evaluate(() => { window.scrollTo(0, document.body.scrollHeight / 2); }).catch(() => {});
+    await page.waitForTimeout(500).catch(() => {});
+
+    // Diagnostic: log where the browser actually ended up
+    const finalUrl = page.url();
+    const pageTitle = await page.title().catch(() => '');
+    // eslint-disable-next-line no-console
+    console.log('[playwright-scraper] nav', { requested: url, finalUrl, pageTitle, navSucceeded });
 
     // ---------------------------------------------------------------------------
     // DOM evaluation — runs inside the browser context (plain JS, no TS types)
@@ -281,6 +302,7 @@ export async function scrapePageWithPlaywright(
 
     return filtered;
   } finally {
-    await page.close();
+    await page.close().catch(() => {});
+    await context.close().catch(() => {});
   }
 }
