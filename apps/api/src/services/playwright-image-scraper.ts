@@ -168,7 +168,7 @@ export async function scrapePageWithPlaywright(
       }
 
       // --- <picture> / <source> elements ---
-      for (const source of document.querySelectorAll<HTMLSourceElement>('picture source[srcset]')) {
+      for (const source of Array.from(document.querySelectorAll<HTMLSourceElement>('picture source[srcset]'))) {
         const best = bestFromSrcset(source.srcset);
         if (!best) continue;
         const u = resolve(best);
@@ -185,7 +185,7 @@ export async function scrapePageWithPlaywright(
       }
 
       // --- <img> elements ---
-      for (const img of document.querySelectorAll<HTMLImageElement>('img')) {
+      for (const img of Array.from(document.querySelectorAll<HTMLImageElement>('img'))) {
         // Support common lazy-loading attribute patterns
         let src =
           img.dataset['src'] ??
