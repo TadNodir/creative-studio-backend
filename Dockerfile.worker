@@ -3,8 +3,10 @@ FROM node:22-bookworm-slim
 ENV DEBIAN_FRONTEND=noninteractive
 WORKDIR /app
 ENV REMOTION_BROWSERS_CACHE=/app/.remotion
+# Path to the system Chromium used by playwright-core for image scraping
+ENV CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium
 
-# Chrome/Remotion runtime dependencies for headless rendering on Railway
+# Chrome/Remotion runtime dependencies + Chromium browser for Playwright image scraping
 RUN apt-get update && apt-get install -y --no-install-recommends \
   ca-certificates \
   libasound2 \
@@ -29,6 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   libxrandr2 \
   libatomic1 \
   fonts-liberation \
+  chromium \
   && rm -rf /var/lib/apt/lists/*
 
 # Install dependencies first for better layer caching

@@ -9,6 +9,7 @@ import {
   selectBestImageCandidatesDetailed,
   type ScoredImageCandidate,
 } from './fast-generation.js';
+import { scrapePageWithPlaywright } from './playwright-image-scraper.js';
 
 type CrawlPage = { url: string; depth: number; priority: number };
 type CrawledUploadedAsset = {
@@ -340,7 +341,30 @@ export async function crawlWebsiteForDistinctImages(input: {
     enqueuePage(u, 1);
   }
 
-  await Promise.all(Array.from({ length: pageConcurrency }, () => crawlWorker()));
+  // Run Playwright alongside the HTTP crawl workers so JS-rendered pages
+  // (SPAs, Next.js, etc.) yield images that a plain fetch + Cheerio would miss.
+  // Playwright candidates receive a score boost so they rank above HTTP results.
+  const playwrightTask = scrapePageWithPlaywright(normalizedUrl, {
+    timeoutMs: Math.min(Math.max(crawlBudgetMs - 2_000, 4_000), 10_000),
+    maxCandidates: 30,
+  })
+    .then((playwrightCandidates) => {
+      enqueueCandidates(
+        playwrightCandidates.map((c) => ({ ...c, score: c.score + 100 })),
+      );
+    })
+    .catch((err: unknown) => {
+      // eslint-disable-next-line no-console
+      console.warn('[playwright-scraper] root page failed, continuing with HTTP crawl', {
+        url: normalizedUrl,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+
+  await Promise.all([
+    playwrightTask,
+    ...Array.from({ length: pageConcurrency }, () => crawlWorker()),
+  ]);
   crawlDone = true;
   await Promise.all(Array.from({ length: downloadConcurrency }, () => downloadWorker()));
 
