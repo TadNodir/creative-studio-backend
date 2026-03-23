@@ -189,6 +189,10 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     width?: number;
     height?: number;
   }> = [];
+  // Short budget for the draft crawl — the enrichment worker does the full scrape.
+  // Keeping this under 5s ensures the API endpoint responds well within Railway's
+  // timeout even on Cloudflare-protected sites (challenge bypass is skipped when
+  // the Playwright budget < 5s; the worker's 15s budget handles it instead).
   const crawl = await crawlWebsiteForDistinctImages({
     projectId: project.id,
     websiteUrl: preflight.finalUrl,
@@ -197,9 +201,9 @@ export async function generateProjectFromUrl(url: string): Promise<{ projectId: 
     maxDepth: 1,
     pageConcurrency: 5,
     downloadConcurrency: 6,
-    pageTimeoutMs: 2_500,
-    crawlBudgetMs: 15_000,
-    downloadTimeoutMs: 2_500,
+    pageTimeoutMs: 1_500,
+    crawlBudgetMs: 5_000,
+    downloadTimeoutMs: 2_000,
     keyPrefix: `projects/${project.id}/scraped-images`,
   });
 

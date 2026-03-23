@@ -119,9 +119,14 @@ export async function scrapePageWithPlaywright(
     // We detect it by title and wait for the subsequent navigation to complete.
     const initialTitle = await page.title().catch(() => '');
     const isChallengeTitle = /just a moment|checking your browser|attention required|enable javascript|please wait|ddos-guard|security check/i.test(initialTitle);
-    if (isChallengeTitle) {
+    // Only attempt the challenge bypass when there is enough time budget remaining.
+    // ~5s is needed for navigation + initial wait + post-challenge load + DOM extraction.
+    // Short-budget callers (API draft crawl) skip this and fail fast; the enrichment
+    // worker always has enough budget (10s) to wait it out.
+    const challengeWaitMs = totalTimeoutMs - 5_000;
+    if (isChallengeTitle && challengeWaitMs > 500) {
       // eslint-disable-next-line no-console
-      console.log('[playwright-scraper] anti-bot challenge detected, waiting for resolution', { title: initialTitle });
+      console.log('[playwright-scraper] anti-bot challenge detected, waiting for resolution', { title: initialTitle, challengeWaitMs });
       try {
         // Cloudflare's JS challenge auto-solves in ~3-5s then redirects to the real page.
         // Poll until the title changes; navigation will destroy the JS context and throw,
@@ -129,7 +134,7 @@ export async function scrapePageWithPlaywright(
         await page.waitForFunction(
           (t: string) => document.title !== t,
           initialTitle,
-          { timeout: 8_000, polling: 300 },
+          { timeout: challengeWaitMs, polling: 300 },
         );
       } catch {
         // Either the context was destroyed by navigation (expected for Cloudflare redirect)
@@ -138,7 +143,7 @@ export async function scrapePageWithPlaywright(
         console.log('[playwright-scraper] challenge wait ended (navigation or timeout)');
       }
       // Give the real page time to finish loading after the redirect.
-      await page.waitForLoadState('domcontentloaded', { timeout: 4_000 }).catch(() => {});
+      await page.waitForLoadState('domcontentloaded', { timeout: 3_000 }).catch(() => {});
       await page.waitForTimeout(1_500).catch(() => {});
     }
 
