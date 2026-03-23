@@ -114,6 +114,34 @@ export async function scrapePageWithPlaywright(
     // Longer wait on failure because domcontentloaded fires before React renders.
     await page.waitForTimeout(navSucceeded ? 1_500 : 2_500).catch(() => {});
 
+    // Handle Cloudflare / anti-bot challenge pages ("Just a moment...", etc.).
+    // The challenge page fires a JS redirect to the real site after ~2-5 seconds.
+    // We detect it by title and wait for the subsequent navigation to complete.
+    const initialTitle = await page.title().catch(() => '');
+    const isChallengeTitle = /just a moment|checking your browser|attention required|enable javascript|please wait|ddos-guard|security check/i.test(initialTitle);
+    if (isChallengeTitle) {
+      // eslint-disable-next-line no-console
+      console.log('[playwright-scraper] anti-bot challenge detected, waiting for resolution', { title: initialTitle });
+      try {
+        // Cloudflare's JS challenge auto-solves in ~3-5s then redirects to the real page.
+        // Poll until the title changes; navigation will destroy the JS context and throw,
+        // which is the normal signal that the redirect happened and the real page is loading.
+        await page.waitForFunction(
+          (t: string) => document.title !== t,
+          initialTitle,
+          { timeout: 8_000, polling: 300 },
+        );
+      } catch {
+        // Either the context was destroyed by navigation (expected for Cloudflare redirect)
+        // or the challenge timed out — both cases are fine, proceed with whatever loaded.
+        // eslint-disable-next-line no-console
+        console.log('[playwright-scraper] challenge wait ended (navigation or timeout)');
+      }
+      // Give the real page time to finish loading after the redirect.
+      await page.waitForLoadState('domcontentloaded', { timeout: 4_000 }).catch(() => {});
+      await page.waitForTimeout(1_500).catch(() => {});
+    }
+
     // Scroll halfway down to trigger above-the-fold lazy loaders
     await page.evaluate(() => { window.scrollTo(0, document.body.scrollHeight / 2); }).catch(() => {});
     await page.waitForTimeout(500).catch(() => {});
@@ -122,7 +150,7 @@ export async function scrapePageWithPlaywright(
     const finalUrl = page.url();
     const pageTitle = await page.title().catch(() => '');
     // eslint-disable-next-line no-console
-    console.log('[playwright-scraper] nav', { requested: url, finalUrl, pageTitle, navSucceeded });
+    console.log('[playwright-scraper] nav', { requested: url, finalUrl, pageTitle, navSucceeded, challengeDetected: isChallengeTitle });
 
     // ---------------------------------------------------------------------------
     // DOM evaluation — runs inside the browser context (plain JS, no TS types)
