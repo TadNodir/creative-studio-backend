@@ -12,7 +12,7 @@ let _launchPromise: Promise<Browser> | null = null;
  * Path to the system-installed Chromium binary.
  * In Docker (Dockerfile.worker) we install Chromium via apt and export
  * CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium. Falls back to the common
- * apt path so local Docker runs work without setting the env var.
+ * apt path so local Docker runs work without setting the env var. 
  */
 const CHROMIUM_EXECUTABLE =
   process.env.CHROMIUM_EXECUTABLE_PATH ?? '/usr/bin/chromium';
