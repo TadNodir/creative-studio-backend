@@ -6,6 +6,27 @@ import { getEnv } from '../env.js';
 
 let cachedServeUrlPromise: Promise<string> | null = null;
 
+// Pre-warm Remotion's Chrome Headless Shell the moment this module loads so
+// the 86 MB download (or path-existence check) happens at worker startup, not
+// during the first render request.
+let cachedBrowserPromise: Promise<{ browserExecutablePath: string }> | null = null;
+
+function ensureRemotionBrowser(): Promise<{ browserExecutablePath: string }> {
+  if (!cachedBrowserPromise) {
+    cachedBrowserPromise = (import('@remotion/renderer') as Promise<any>)
+      .then((m: any) => m.ensureBrowser())
+      .catch((e: unknown) => {
+        cachedBrowserPromise = null; // allow retry on next call
+        throw e;
+      });
+  }
+  return cachedBrowserPromise;
+}
+
+// Fire-and-forget: start the pre-warm immediately. Errors are non-fatal here
+// (they will surface again when the first render actually calls ensureRemotionBrowser).
+ensureRemotionBrowser().catch(() => { /* retry on first render */ });
+
 async function getServeUrl(): Promise<string> {
   const env = getEnv();
   if (env.REMOTION_SERVE_URL && env.REMOTION_SERVE_URL.trim()) {
@@ -48,10 +69,12 @@ export async function renderProjectSpecToMp4(args: {
       : args.spec;
 
   const inputProps = { spec: renderSpec };
+  const { browserExecutablePath } = await ensureRemotionBrowser();
   // eslint-disable-next-line no-console
   console.log('[remotion] getCompositions:start');
   const compositions = await renderer.getCompositions(serveUrl, {
     inputProps,
+    browserExecutablePath,
   });
   // eslint-disable-next-line no-console
   console.log('[remotion] getCompositions:done', { count: compositions.length });
@@ -71,6 +94,7 @@ export async function renderProjectSpecToMp4(args: {
     outputLocation: outputPath,
     inputProps,
     overwrite: true,
+    browserExecutablePath,
     chromiumOptions: {
       gl: 'angle',
     },
