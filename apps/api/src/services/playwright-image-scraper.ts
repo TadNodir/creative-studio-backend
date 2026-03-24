@@ -1,5 +1,172 @@
-import { chromium, type Browser } from 'playwright';
+// playwright-extra wraps playwright and allows stealth plugins to be applied
+// before launch, patching all common bot-detection vectors at the CDP level.
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore — playwright-extra ships CJS; types are compatible at runtime
+import { chromium as chromiumExtra } from 'playwright-extra';
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore
+import StealthPlugin from 'puppeteer-extra-plugin-stealth';
+import type { Browser, BrowserType } from 'playwright';
 import type { ScoredImageCandidate } from './fast-generation.js';
+
+// Cast to BrowserType so the rest of the file can call .launch() / .newContext()
+// with full type-safety while the runtime object carries the stealth plugin hooks.
+const chromium = chromiumExtra as unknown as BrowserType;
+(chromiumExtra as { use: (plugin: unknown) => void }).use(StealthPlugin());
+
+// ---------------------------------------------------------------------------
+// Browser-side image extraction script
+//
+// Written as a plain JavaScript string so that tsx/esbuild never transforms it.
+// esbuild's keepNames=true injects __name() helpers into named bindings — those
+// helpers only exist in the Node bundle scope and crash when the serialized
+// function runs inside Chromium's JS context via page.evaluate().
+//
+// Logic: collect image candidates from OG/Twitter meta, <picture>, <img>,
+// <figure> CSS backgrounds, and general CSS background-image, then return
+// them as a plain-object array to be post-processed in Node.
+// ---------------------------------------------------------------------------
+
+/* eslint-disable */
+const EXTRACT_IMAGES_SCRIPT = `(function () {
+  var base = document.baseURI || location.href;
+
+  function resolve(href) {
+    var trimmed = (href || '').trim();
+    if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return null;
+    try { return new URL(trimmed, base).toString(); } catch (e) { return null; }
+  }
+
+  function bestFromSrcset(srcset) {
+    if (!srcset) return null;
+    var bestUrl = null;
+    var bestW = 0;
+    var parts = srcset.split(',');
+    for (var i = 0; i < parts.length; i++) {
+      var tokens = parts[i].trim().split(/\\s+/);
+      var u = tokens[0];
+      if (!u) continue;
+      var w = parseFloat(tokens[1] || '1');
+      if (w >= bestW) { bestW = w; bestUrl = u; }
+    }
+    return bestUrl;
+  }
+
+  function inMain(el) {
+    return !!el.closest('main, [role="main"], article, .content, #content, .main, #main');
+  }
+
+  function inChrome(el) {
+    return !!el.closest('nav, header, footer, aside, [role="navigation"], [role="banner"], [role="contentinfo"]');
+  }
+
+  function sizeScore(w, h) {
+    if (!w || !h) return 0;
+    return Math.min(80, (w * h) / 10000);
+  }
+
+  function aspectScore(w, h) {
+    if (!w || !h) return 0;
+    var r = w / h;
+    if (r >= 1.2 && r <= 2.5) return 20;
+    if (r > 5 || r < 0.2) return -30;
+    return 0;
+  }
+
+  function extractBg(bg) {
+    if (!bg || bg === 'none') return null;
+    var m = bg.match(/url\\(["']?([^"')]+)["']?\\)/) ||
+            bg.match(/image-set\\([^)]*?["']([^"']+)["']\\s*\\d/);
+    return m ? m[1] : null;
+  }
+
+  var results = [];
+
+  // --- OG / Twitter meta (highest priority) ---
+  var ogEl = document.querySelector('meta[property="og:image"]');
+  var twEl = document.querySelector('meta[name="twitter:image"]') ||
+             document.querySelector('meta[name="twitter:image:src"]');
+  var ogImage = ogEl ? ogEl.getAttribute('content') : null;
+  var twImage = twEl ? twEl.getAttribute('content') : null;
+  if (ogImage) { var u = resolve(ogImage); if (u) results.push({ url: u, source: 'og', score: 200 }); }
+  if (twImage) { var u = resolve(twImage); if (u) results.push({ url: u, source: 'og', score: 180 }); }
+
+  // --- <picture> / <source> elements ---
+  var pictureSources = Array.from(document.querySelectorAll('picture source[srcset]'));
+  for (var i = 0; i < pictureSources.length; i++) {
+    var source = pictureSources[i];
+    var best = bestFromSrcset(source.srcset);
+    if (!best) continue;
+    var u = resolve(best);
+    if (!u) continue;
+    var picture = source.closest('picture');
+    var img = picture ? picture.querySelector('img') : null;
+    var w = img ? (img.naturalWidth || undefined) : undefined;
+    var h = img ? (img.naturalHeight || undefined) : undefined;
+    var el = picture || source;
+    results.push({ url: u, source: 'img',
+      score: 80 + sizeScore(w, h) + aspectScore(w, h) + (inMain(el) ? 50 : 0) + (inChrome(el) ? -40 : 0),
+      width: w, height: h });
+  }
+
+  // --- <img> elements ---
+  var imgs = Array.from(document.querySelectorAll('img'));
+  for (var i = 0; i < imgs.length; i++) {
+    var img = imgs[i];
+    var src = img.dataset['src'] || img.dataset['lazySrc'] ||
+              img.dataset['originalSrc'] || img.dataset['original'] || img.src;
+    var ss = img.dataset['srcset'] || img.srcset;
+    if (ss) { var b = bestFromSrcset(ss); if (b) src = b; }
+    if (!src) continue;
+    var u = resolve(src);
+    if (!u) continue;
+    var w = img.naturalWidth || img.width || undefined;
+    var h = img.naturalHeight || img.height || undefined;
+    results.push({ url: u, source: 'img',
+      score: 60 + sizeScore(w, h) + aspectScore(w, h) + (inMain(img) ? 50 : 0) + (inChrome(img) ? -40 : 0),
+      width: w || undefined, height: h || undefined });
+  }
+
+  // --- <figure> hero/banner elements with CSS background-image ---
+  var figs = Array.from(document.querySelectorAll(
+    'figure[role="img"], figure[class*="hero"], figure[class*="image"], figure[class*="photo"], figure[class*="banner"], figure[class*="media"], figure[class*="unit"]'
+  ));
+  var seenFigures = new Set();
+  for (var i = 0; i < figs.length; i++) {
+    var fig = figs[i];
+    if (seenFigures.has(fig)) continue;
+    seenFigures.add(fig);
+    var rawUrl = extractBg(getComputedStyle(fig).backgroundImage);
+    if (!rawUrl) continue;
+    var u = resolve(rawUrl);
+    if (!u) continue;
+    var r = fig.getBoundingClientRect();
+    var w = r.width ? Math.round(r.width) : undefined;
+    var h = r.height ? Math.round(r.height) : undefined;
+    results.push({ url: u, source: 'img',
+      score: 70 + sizeScore(w, h) + aspectScore(w, h) + (inMain(fig) ? 50 : 0) + (inChrome(fig) ? -40 : 0),
+      width: w, height: h });
+  }
+
+  // --- CSS background-image on visible elements (up to 800) ---
+  var allEls = Array.from(document.querySelectorAll('*')).slice(0, 800);
+  for (var i = 0; i < allEls.length; i++) {
+    var el = allEls[i];
+    var rawUrl = extractBg(getComputedStyle(el).backgroundImage);
+    if (!rawUrl) continue;
+    var u = resolve(rawUrl);
+    if (!u) continue;
+    var r = el.getBoundingClientRect();
+    var w = r.width ? Math.round(r.width) : undefined;
+    var h = r.height ? Math.round(r.height) : undefined;
+    results.push({ url: u, source: 'img',
+      score: 30 + sizeScore(w, h) + aspectScore(w, h) + (inMain(el) ? 50 : 0) + (inChrome(el) ? -40 : 0),
+      width: w, height: h });
+  }
+
+  return results;
+})()`;
+/* eslint-enable */
 
 // ---------------------------------------------------------------------------
 // Browser pool — lazy singleton, auto-reconnects on disconnect
@@ -235,156 +402,15 @@ export async function scrapePageWithPlaywright(
 
     // ---------------------------------------------------------------------------
     // DOM evaluation — runs inside the browser context (plain JS, no TS types)
+    //
+    // IMPORTANT: This is passed as a *string* expression, not a function
+    // reference, to prevent tsx/esbuild from injecting __name() helpers into
+    // the serialized function body.  Those helpers are defined in the Node
+    // bundle scope and are not available in the Chromium execution context.
     // ---------------------------------------------------------------------------
-    const rawCandidates = await page.evaluate(() => {
-      type Raw = { url: string; source: string; score: number; width?: number; height?: number };
-
-      const base = document.baseURI || location.href;
-
-      function resolve(href: string): string | null {
-        const trimmed = (href ?? '').trim();
-        if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return null;
-        try { return new URL(trimmed, base).toString(); } catch { return null; }
-      }
-
-      function bestFromSrcset(srcset: string): string | null {
-        if (!srcset) return null;
-        let bestUrl: string | null = null;
-        let bestW = 0;
-        for (const part of srcset.split(',')) {
-          const tokens = part.trim().split(/\s+/);
-          const u = tokens[0];
-          if (!u) continue;
-          const w = parseFloat(tokens[1] || '1');
-          if (w >= bestW) { bestW = w; bestUrl = u; }
-        }
-        return bestUrl;
-      }
-
-      function inMain(el: Element): boolean {
-        return !!el.closest('main, [role="main"], article, .content, #content, .main, #main');
-      }
-
-      function inChrome(el: Element): boolean {
-        return !!el.closest('nav, header, footer, aside, [role="navigation"], [role="banner"], [role="contentinfo"]');
-      }
-
-      function sizeScore(w?: number, h?: number): number {
-        if (!w || !h) return 0;
-        return Math.min(80, (w * h) / 10_000);
-      }
-
-      function aspectScore(w?: number, h?: number): number {
-        if (!w || !h) return 0;
-        const r = w / h;
-        if (r >= 1.2 && r <= 2.5) return 20;
-        if (r > 5 || r < 0.2) return -30;
-        return 0;
-      }
-
-      const results: Raw[] = [];
-
-      // --- OG / Twitter meta (highest priority) ---
-      const ogImage =
-        document.querySelector<HTMLMetaElement>('meta[property="og:image"]')?.content;
-      const twImage =
-        document.querySelector<HTMLMetaElement>('meta[name="twitter:image"]')?.content ??
-        document.querySelector<HTMLMetaElement>('meta[name="twitter:image:src"]')?.content;
-
-      for (const [src, base_score] of [[ogImage, 200], [twImage, 180]] as [string | undefined, number][]) {
-        if (!src) continue;
-        const u = resolve(src);
-        if (u) results.push({ url: u, source: 'og', score: base_score });
-      }
-
-      // --- <picture> / <source> elements ---
-      for (const source of Array.from(document.querySelectorAll<HTMLSourceElement>('picture source[srcset]'))) {
-        const best = bestFromSrcset(source.srcset);
-        if (!best) continue;
-        const u = resolve(best);
-        if (!u) continue;
-        const img = source.closest('picture')?.querySelector('img');
-        const w = img?.naturalWidth || undefined;
-        const h = img?.naturalHeight || undefined;
-        const el = source.closest('picture') ?? source;
-        results.push({
-          url: u, source: 'img',
-          score: 80 + sizeScore(w, h) + aspectScore(w, h) + (inMain(el) ? 50 : 0) + (inChrome(el) ? -40 : 0),
-          width: w, height: h,
-        });
-      }
-
-      // --- <img> elements ---
-      for (const img of Array.from(document.querySelectorAll<HTMLImageElement>('img'))) {
-        let src =
-          img.dataset['src'] ??
-          img.dataset['lazySrc'] ??
-          img.dataset['originalSrc'] ??
-          img.dataset['original'] ??
-          img.src;
-        const ss = img.dataset['srcset'] ?? img.srcset;
-        if (ss) { const b = bestFromSrcset(ss); if (b) src = b; }
-        if (!src) continue;
-        const u = resolve(src);
-        if (!u) continue;
-
-        const w = img.naturalWidth || img.width || undefined;
-        const h = img.naturalHeight || img.height || undefined;
-
-        results.push({
-          url: u, source: 'img',
-          score: 60 + sizeScore(w, h) + aspectScore(w, h) + (inMain(img) ? 50 : 0) + (inChrome(img) ? -40 : 0),
-          width: w || undefined, height: h || undefined,
-        });
-      }
-
-      // --- <figure role="img"> and hero/banner figures with CSS background-image ---
-      // Sites like Apple, Samsung, etc. render hero images as <figure> elements
-      // with background-image CSS rather than <img> tags.  We target them
-      // specifically before the general CSS scan so they always get extracted.
-      const seenFigures = new Set<Element>();
-      for (const fig of Array.from(document.querySelectorAll<HTMLElement>(
-        'figure[role="img"], figure[class*="hero"], figure[class*="image"], figure[class*="photo"], figure[class*="banner"], figure[class*="media"], figure[class*="unit"]',
-      ))) {
-        if (seenFigures.has(fig)) continue;
-        seenFigures.add(fig);
-        const bg = getComputedStyle(fig).backgroundImage;
-        if (!bg || bg === 'none') continue;
-        const m = bg.match(/url\(["']?([^"')]+)["']?\)/);
-        if (!m?.[1]) continue;
-        const u = resolve(m[1]);
-        if (!u) continue;
-        const r = fig.getBoundingClientRect();
-        const w = r.width  ? Math.round(r.width)  : undefined;
-        const h = r.height ? Math.round(r.height) : undefined;
-        results.push({
-          url: u, source: 'img',
-          score: 70 + sizeScore(w, h) + aspectScore(w, h) + (inMain(fig) ? 50 : 0) + (inChrome(fig) ? -40 : 0),
-          width: w, height: h,
-        });
-      }
-
-      // --- CSS background-image on visible elements ---
-      const allEls = Array.from(document.querySelectorAll<HTMLElement>('*')).slice(0, 800);
-      for (const el of allEls) {
-        const bg = getComputedStyle(el).backgroundImage;
-        if (!bg || bg === 'none') continue;
-        const m = bg.match(/url\(["']?([^"')]+)["']?\)/);
-        if (!m?.[1]) continue;
-        const u = resolve(m[1]);
-        if (!u) continue;
-        const r = el.getBoundingClientRect();
-        const w = r.width ? Math.round(r.width) : undefined;
-        const h = r.height ? Math.round(r.height) : undefined;
-        results.push({
-          url: u, source: 'img',
-          score: 30 + sizeScore(w, h) + aspectScore(w, h) + (inMain(el) ? 50 : 0) + (inChrome(el) ? -40 : 0),
-          width: w, height: h,
-        });
-      }
-
-      return results;
-    });
+    const rawCandidates = await page.evaluate(EXTRACT_IMAGES_SCRIPT) as Array<{
+      url: string; source: string; score: number; width?: number; height?: number;
+    }>;
 
     // ---------------------------------------------------------------------------
     // Post-processing: filter noise, deduplicate, rank
@@ -484,4 +510,103 @@ export async function scrapePageWithPlaywright(
     await page.close().catch(() => {});
     await context.close().catch(() => {});
   }
+}
+
+/**
+ * Takes screenshots of a page at different scroll positions and content sections.
+ * Reuses the shared browser singleton (no new Chrome launch).
+ * Returns PNG Buffer[] sorted top→bottom.
+ */
+export async function screenshotPageSections(
+  url: string,
+  options?: { timeoutMs?: number; maxShots?: number },
+): Promise<Buffer[]> {
+  const totalTimeoutMs = options?.timeoutMs ?? 8_000;
+  const maxShots = Math.max(1, Math.min(options?.maxShots ?? 6, 8));
+
+  const browser = await acquireBrowser();
+  const context = await browser.newContext({
+    userAgent:
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+    viewport: { width: 1920, height: 1080 },
+    extraHTTPHeaders: { 'Accept-Language': 'en-US,en;q=0.9' },
+  });
+  await context.addInitScript(STEALTH_INIT_SCRIPT);
+  const page = await context.newPage();
+  const shots: Buffer[] = [];
+
+  try {
+    // Block fonts/media/stylesheets for faster load
+    await page.route('**/*', (route) => {
+      const type = route.request().resourceType();
+      if (type === 'font' || type === 'media' || type === 'stylesheet') {
+        return route.abort();
+      }
+      return route.continue();
+    });
+
+    const navTimeoutMs = Math.max(2_000, totalTimeoutMs - 2_000);
+    try {
+      await page.goto(url, { timeout: navTimeoutMs, waitUntil: 'load' });
+      await page.waitForTimeout(1_500).catch(() => {});
+    } catch {
+      // Partial load — screenshot whatever rendered
+      await page.waitForLoadState('domcontentloaded', { timeout: 1_500 }).catch(() => {});
+    }
+
+    // Screenshot at top (hero/above-fold)
+    if (shots.length < maxShots) {
+      const buf = await page.screenshot({ type: 'png' }).catch(() => null);
+      if (buf) shots.push(buf);
+    }
+
+    // Scroll 1 viewport height
+    if (shots.length < maxShots) {
+      await page.evaluate(() => window.scrollTo(0, 1080)).catch(() => {});
+      await page.waitForTimeout(400).catch(() => {});
+      const buf = await page.screenshot({ type: 'png' }).catch(() => null);
+      if (buf) shots.push(buf);
+    }
+
+    // Scroll 2 viewport heights
+    if (shots.length < maxShots) {
+      await page.evaluate(() => window.scrollTo(0, 2160)).catch(() => {});
+      await page.waitForTimeout(400).catch(() => {});
+      const buf = await page.screenshot({ type: 'png' }).catch(() => null);
+      if (buf) shots.push(buf);
+    }
+
+    // Element screenshots for common content sections
+    if (shots.length < maxShots) {
+      const sectionSelectors = [
+        '[class*="hero"]', '[id*="hero"]',
+        '[class*="feature"]',
+        '[class*="about"]', '[id*="about"]',
+        '[class*="product"]',
+        '[class*="gallery"]', '[id*="gallery"]',
+        '[class*="banner"]',
+      ];
+      for (const sel of sectionSelectors) {
+        if (shots.length >= maxShots) break;
+        try {
+          const el = await page.$(sel);
+          if (!el) continue;
+          const box = await el.boundingBox();
+          if (!box || box.width < 300 || box.height < 200) continue;
+          const buf = await el.screenshot({ type: 'png' }).catch(() => null);
+          if (buf) shots.push(buf);
+        } catch {
+          // skip
+        }
+      }
+    }
+
+    // eslint-disable-next-line no-console
+    console.log('[playwright-scraper] screenshots taken', { url, count: shots.length });
+  } finally {
+    await page.close().catch(() => {});
+    await context.close().catch(() => {});
+  }
+
+  return shots.slice(0, maxShots);
 }

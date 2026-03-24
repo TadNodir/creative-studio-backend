@@ -7,6 +7,7 @@ import { resolveBusiness } from '../services/business-resolver.js';
 import { getDeterministicPlaceholderImages } from '../services/placeholders.js';
 import { fetchSearchApiImagesForWebsite } from '../services/searchApiImages.js';
 import { crawlWebsiteForDistinctImages } from '../services/url-crawl-images.js';
+import { getAdImages } from '../services/imageProvider.js';
 import {
   downloadAndUploadToR2Concurrently,
   extractOgAndJsonLd,
@@ -130,12 +131,39 @@ export function createEnrichmentWorker() {
             });
           }
           fallbackUsed = chosen.length < 6;
-          if (chosen.length > 0) {
-            const sceneUrls = composeSceneUrls(
-              chosen.map((c) => c.publicUrl),
-              placeholderImages,
-              spec.scenes.length,
-            );
+
+          // Fill remaining slots via the imageProvider fallback pipeline
+          // (page screenshots → Google CSE → branded SVG placeholders).
+          // Only fires when the crawl returned fewer than 6 real images.
+          let supplementaryUrls: string[] = [];
+          if (chosen.length < 6) {
+            try {
+              supplementaryUrls = await getAdImages(sourceValue, {
+                projectId,
+                timeoutMs: 15_000,
+              });
+              // eslint-disable-next-line no-console
+              console.log('[enrichment] imageProvider:gap-fill', {
+                projectId,
+                crawledImages: chosen.length,
+                supplementaryCount: supplementaryUrls.length,
+              });
+            } catch (err) {
+              // eslint-disable-next-line no-console
+              console.warn('[enrichment] imageProvider:failed', {
+                projectId,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
+          }
+
+          const combinedUrls = [
+            ...chosen.map((c) => c.publicUrl),
+            ...supplementaryUrls,
+          ];
+
+          if (combinedUrls.length > 0) {
+            const sceneUrls = composeSceneUrls(combinedUrls, placeholderImages, spec.scenes.length);
             spec.scenes = spec.scenes.map((scene, idx) => ({
               ...scene,
               imageUrl: sceneUrls[idx] ?? scene.imageUrl,

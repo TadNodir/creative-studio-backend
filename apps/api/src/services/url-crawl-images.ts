@@ -341,33 +341,30 @@ export async function crawlWebsiteForDistinctImages(input: {
     enqueuePage(u, 1);
   }
 
-  // Run Playwright alongside the HTTP crawl workers so JS-rendered pages
-  // (SPAs, Next.js, etc.) yield images that a plain fetch + Cheerio would miss.
-  // Playwright candidates receive a score boost so they rank above HTTP results.
-  const playwrightTask = scrapePageWithPlaywright(normalizedUrl, {
-    // Keep Playwright time inside the crawl budget.
-    // Draft (budget=5s)  → 3 000 ms: challenge wait skipped, fast path only.
-    // Enrichment (45s)   → 40 000 ms: full challenge bypass + scrolling.
-    timeoutMs: Math.min(Math.max(crawlBudgetMs - 2_000, 3_000), 40_000),
-    maxCandidates: 30,
-  })
-    .then((playwrightCandidates) => {
-      enqueueCandidates(
-        playwrightCandidates.map((c) => ({ ...c, score: c.score + 100 })),
-      );
-    })
-    .catch((err: unknown) => {
-      // eslint-disable-next-line no-console
-      console.warn('[playwright-scraper] root page failed, continuing with HTTP crawl', {
-        url: normalizedUrl,
-        error: err instanceof Error ? err.message : String(err),
-      });
+  // Run Playwright first — it renders JS, sees lazy-loaded images, reads CSS
+  // backgrounds, and handles SPAs/Next.js sites that return blank HTML to a
+  // plain fetch.  Only fall through to the HTTP crawl workers when Playwright
+  // alone found fewer than maxImages distinct candidates.
+  try {
+    const playwrightCandidates = await scrapePageWithPlaywright(normalizedUrl, {
+      // Draft (budget=5s)  → 3 000 ms: fast path, challenge bypass skipped.
+      // Enrichment (25s)   → 23 000 ms: full challenge bypass + scrolling.
+      timeoutMs: Math.min(Math.max(crawlBudgetMs - 2_000, 3_000), 40_000),
+      maxCandidates: 30,
     });
+    enqueueCandidates(playwrightCandidates);
+  } catch (err: unknown) {
+    // eslint-disable-next-line no-console
+    console.warn('[playwright-scraper] root page failed, falling through to HTTP crawl', {
+      url: normalizedUrl,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 
-  await Promise.all([
-    playwrightTask,
-    ...Array.from({ length: pageConcurrency }, () => crawlWorker()),
-  ]);
+  // HTTP crawl: only run when Playwright didn't surface enough candidates.
+  if (candidateQueue.length < maxImages) {
+    await Promise.all(Array.from({ length: pageConcurrency }, () => crawlWorker()));
+  }
   crawlDone = true;
   await Promise.all(Array.from({ length: downloadConcurrency }, () => downloadWorker()));
 

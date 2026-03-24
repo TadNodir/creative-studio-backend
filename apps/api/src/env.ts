@@ -18,6 +18,8 @@ const envSchema = z.object({
   SEARCHAPI_GL: z.string().optional(),
   SEARCHAPI_HL: z.string().optional(),
   SEARCHAPI_SAFE: z.string().optional(),
+  GOOGLE_CSE_API_KEY: z.string().optional(),
+  GOOGLE_CSE_CX: z.string().optional(),
   OPENAI_API_KEY: z.string().optional(),
   OPENAI_MODEL: z.string().default('gpt-5-nano'),
   OPENAI_MODEL_FALLBACKS: z.string().optional(),
