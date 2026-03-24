@@ -147,15 +147,29 @@ export async function scrapePageWithPlaywright(
     // Give JS frameworks time to hydrate / render images into the DOM.
     await page.waitForTimeout(navSucceeded ? 1_500 : 2_500).catch(() => {});
 
-    // Handle Cloudflare / anti-bot challenge pages ("Just a moment...", etc.).
-    // With stealth patches the challenge often resolves on its own after a few
-    // seconds. We wait up to challengeWaitMs for the title to change.
+    // ---------------------------------------------------------------------------
+    // Anti-bot / challenge page detection
+    //
+    // We split challenges into two categories:
+    //   AUTO  — JS-based fingerprint checks that resolve automatically once the
+    //           browser passes (Cloudflare IUAM, DDoS-Guard, etc.).  We wait up
+    //           to challengeWaitMs for the page title to change, then retry.
+    //   HARD  — CAPTCHA / IP-reputation blocks that require human interaction or
+    //           a clean IP (Imperva, PerimeterX, DataDome, reCAPTCHA, AWS WAF…).
+    //           We log these but do NOT waste budget waiting — they won't clear.
+    // ---------------------------------------------------------------------------
     const initialTitle = await page.title().catch(() => '');
-    const isChallengeTitle = /just a moment|checking your browser|attention required|enable javascript|please wait|ddos-guard|security check/i.test(initialTitle);
-    const challengeWaitMs = totalTimeoutMs - 5_000;
-    if (isChallengeTitle && challengeWaitMs > 500) {
+    const isAutoChallenge = /just a moment|checking your browser|ddos-guard|please wait/i.test(initialTitle);
+    const isHardBlock    = /attention required|enable javascript|access denied|you have been blocked|pardon our interruption|human verification|security check|incapsula|perimeterx|datadome|bot protection/i.test(initialTitle);
+    const isChallengeTitle = isAutoChallenge || isHardBlock;
+    const challengeWaitMs  = isAutoChallenge ? totalTimeoutMs - 5_000 : 0;
+
+    if (isChallengeTitle) {
       // eslint-disable-next-line no-console
-      console.log('[playwright-scraper] anti-bot challenge detected, waiting for resolution', { title: initialTitle, challengeWaitMs });
+      console.log('[playwright-scraper] anti-bot page detected', { title: initialTitle, kind: isAutoChallenge ? 'auto' : 'hard', challengeWaitMs });
+    }
+
+    if (isAutoChallenge && challengeWaitMs > 500) {
       try {
         await page.waitForFunction(
           (t: string) => document.title !== t,
@@ -164,7 +178,7 @@ export async function scrapePageWithPlaywright(
         );
       } catch {
         // eslint-disable-next-line no-console
-        console.log('[playwright-scraper] challenge wait ended (navigation or timeout)');
+        console.log('[playwright-scraper] auto-challenge wait ended (navigation or timeout)');
       }
       await page.waitForLoadState('domcontentloaded', { timeout: 3_000 }).catch(() => {});
       await page.waitForTimeout(1_500).catch(() => {});
@@ -173,9 +187,9 @@ export async function scrapePageWithPlaywright(
       // have set a clearance cookie during the first load, allowing the second load
       // to bypass the challenge entirely.
       const postChallengeTitle = await page.title().catch(() => '');
-      if (/just a moment|checking your browser|attention required|enable javascript|please wait|ddos-guard|security check/i.test(postChallengeTitle)) {
+      if (/just a moment|checking your browser|ddos-guard|please wait/i.test(postChallengeTitle)) {
         // eslint-disable-next-line no-console
-        console.log('[playwright-scraper] still on challenge after wait, retrying navigation', { title: postChallengeTitle });
+        console.log('[playwright-scraper] still on auto-challenge, retrying navigation', { title: postChallengeTitle });
         try {
           await page.goto(url, { timeout: 12_000, waitUntil: 'load' });
           await page.waitForTimeout(2_500).catch(() => {});
@@ -184,6 +198,30 @@ export async function scrapePageWithPlaywright(
         }
       }
     }
+
+    // Attempt to dismiss common cookie-consent / GDPR overlays so they don't
+    // occlude images or bloat the element list.
+    await page.evaluate(() => {
+      const selectors = [
+        '#onetrust-accept-btn-handler',
+        '.cc-btn.cc-accept',
+        '[aria-label="Accept all"]',
+        '[aria-label="Accept All"]',
+        '[aria-label="Accept cookies"]',
+        'button[id*="accept"][id*="cookie" i]',
+        'button[id*="consent"][id*="accept" i]',
+        'button[class*="accept"][class*="cookie" i]',
+        '.cookie-accept',
+        '#cookie-accept',
+        '.js-accept-cookies',
+        '[data-testid="cookie-accept"]',
+      ];
+      for (const sel of selectors) {
+        const btn = document.querySelector(sel) as HTMLButtonElement | null;
+        if (btn) { btn.click(); return; }
+      }
+    }).catch(() => {});
+    await page.waitForTimeout(300).catch(() => {});
 
     // Scroll halfway down to trigger above-the-fold lazy loaders
     await page.evaluate(() => { window.scrollTo(0, document.body.scrollHeight / 2); }).catch(() => {});
@@ -300,8 +338,34 @@ export async function scrapePageWithPlaywright(
         });
       }
 
+      // --- <figure role="img"> and hero/banner figures with CSS background-image ---
+      // Sites like Apple, Samsung, etc. render hero images as <figure> elements
+      // with background-image CSS rather than <img> tags.  We target them
+      // specifically before the general CSS scan so they always get extracted.
+      const seenFigures = new Set<Element>();
+      for (const fig of Array.from(document.querySelectorAll<HTMLElement>(
+        'figure[role="img"], figure[class*="hero"], figure[class*="image"], figure[class*="photo"], figure[class*="banner"], figure[class*="media"], figure[class*="unit"]',
+      ))) {
+        if (seenFigures.has(fig)) continue;
+        seenFigures.add(fig);
+        const bg = getComputedStyle(fig).backgroundImage;
+        if (!bg || bg === 'none') continue;
+        const m = bg.match(/url\(["']?([^"')]+)["']?\)/);
+        if (!m?.[1]) continue;
+        const u = resolve(m[1]);
+        if (!u) continue;
+        const r = fig.getBoundingClientRect();
+        const w = r.width  ? Math.round(r.width)  : undefined;
+        const h = r.height ? Math.round(r.height) : undefined;
+        results.push({
+          url: u, source: 'img',
+          score: 70 + sizeScore(w, h) + aspectScore(w, h) + (inMain(fig) ? 50 : 0) + (inChrome(fig) ? -40 : 0),
+          width: w, height: h,
+        });
+      }
+
       // --- CSS background-image on visible elements ---
-      const allEls = Array.from(document.querySelectorAll<HTMLElement>('*')).slice(0, 400);
+      const allEls = Array.from(document.querySelectorAll<HTMLElement>('*')).slice(0, 800);
       for (const el of allEls) {
         const bg = getComputedStyle(el).backgroundImage;
         if (!bg || bg === 'none') continue;
