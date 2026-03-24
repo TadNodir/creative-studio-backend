@@ -345,7 +345,10 @@ export async function crawlWebsiteForDistinctImages(input: {
   // (SPAs, Next.js, etc.) yield images that a plain fetch + Cheerio would miss.
   // Playwright candidates receive a score boost so they rank above HTTP results.
   const playwrightTask = scrapePageWithPlaywright(normalizedUrl, {
-    timeoutMs: Math.min(Math.max(crawlBudgetMs - 5_000, 10_000), 40_000),
+    // Keep Playwright time inside the crawl budget.
+    // Draft (budget=5s)  → 3 000 ms: challenge wait skipped, fast path only.
+    // Enrichment (45s)   → 40 000 ms: full challenge bypass + scrolling.
+    timeoutMs: Math.min(Math.max(crawlBudgetMs - 2_000, 3_000), 40_000),
     maxCandidates: 30,
   })
     .then((playwrightCandidates) => {
