@@ -403,38 +403,63 @@ export async function scrapePageWithPlaywright(
       /\b(tracking|pixel|1x1|spacer|blank)\b/i,
     ];
 
-    // Normalize a URL for deduplication: strip responsive-image size suffixes
-    // like -600x400, -1800x760, -Mobile-600x400 so visually identical images
-    // at different resolutions don't both make it into the candidate list.
+    // Normalize a URL for deduplication: strip responsive-image size and device
+    // tokens from the filename so visually identical images at different
+    // resolutions/breakpoints don't both make it into the candidate list.
+    //
+    // Strategy (applied in order):
+    //   1. device prefix + dimension: -mobile-600x400, -desktop-1800x760
+    //   2. bare NxN dimensions:       -600x400, _1800x760
+    //   3. standalone device keywords: -mobile, -desktop, -tablet
+    //   4. standalone size keywords:   -large, -small, -medium, -xl, -lg, -sm
+    //   5. retina suffixes:            @2x, @3x
+    //   6. query params:               ?w=600&h=400 etc.
     function normalizeForDedup(url: string): string {
       try {
         const u = new URL(url);
-        // Strip trailing size suffixes from the filename: -NNNxNNN or _NNNxNNN
-        // Also handles -mobile-NNNxNNN, -desktop-NNNxNNN variants.
         u.pathname = u.pathname
-          .replace(/[-_](?:mobile[-_]|desktop[-_]|hero[-_]|masthead[-_]|large[-_]|small[-_])?(\d+x\d+)(?=-|\.|$)/gi, '')
+          // device keyword immediately followed by a dimension
+          .replace(/[-_](?:mobile|desktop|tablet|ipad|iphone)[-_](\d+x\d+)(?=[-_.]|$)/gi, '')
+          // bare NxN dimension tokens
+          .replace(/[-_](\d+x\d+)(?=[-_.]|$)/gi, '')
+          // standalone device keywords
+          .replace(/[-_](?:mobile|desktop|tablet)(?=[-_.]|$)/gi, '')
+          // standalone size-hint keywords
+          .replace(/[-_](?:large|small|medium|xl|lg|sm|xs|thumb|thumbnail)(?=[-_.]|$)/gi, '')
+          // retina / DPR markers
+          .replace(/@[23]x/gi, '')
+          // clean up dashes/underscores that end up directly before the extension
           .replace(/[-_]+\./g, '.');
-        u.search = '';  // strip query params like ?w=600
+        u.search = '';
         return u.toString().toLowerCase();
       } catch {
         return url.toLowerCase();
       }
     }
 
-    const seen = new Set<string>();
-    const seenNormalized = new Set<string>();
+    // seenUrls  — exact-URL dedup (skip true duplicates from multiple DOM sources).
+    // seenNorms — normalized dedup (skip size/device variants of an already-accepted image).
+    //             Only updated AFTER a candidate passes all filter checks so that a
+    //             rejected URL1 does not silently block its valid smaller/larger variant.
+    const seenUrls  = new Set<string>();
+    const seenNorms = new Set<string>();
     const filtered: ScoredImageCandidate[] = [];
 
     for (const c of rawCandidates.sort((a, b) => b.score - a.score)) {
-      if (seen.has(c.url)) continue;
-      const norm = normalizeForDedup(c.url);
-      if (seenNormalized.has(norm)) continue;
-      seen.add(c.url);
-      seenNormalized.add(norm);
+      if (seenUrls.has(c.url)) continue;
+      seenUrls.add(c.url);
+
+      // Quality / reject filters — run BEFORE norm dedup so a rejected variant
+      // does not poison the seenNorms set for its higher-quality counterpart.
       if (!c.url.startsWith('http')) continue;
       if (REJECT_PATTERNS.some((p) => p.test(c.url))) continue;
       if (c.width && c.height && (c.width < 300 || c.height < 300)) continue;
       if (c.width === 1 || c.height === 1) continue;
+
+      // Responsive-variant dedup.
+      const norm = normalizeForDedup(c.url);
+      if (seenNorms.has(norm)) continue;
+      seenNorms.add(norm);
 
       filtered.push({
         url: c.url,
