@@ -324,12 +324,34 @@ export async function scrapePageWithPlaywright(
       /\b(tracking|pixel|1x1|spacer|blank)\b/i,
     ];
 
+    // Normalize a URL for deduplication: strip responsive-image size suffixes
+    // like -600x400, -1800x760, -Mobile-600x400 so visually identical images
+    // at different resolutions don't both make it into the candidate list.
+    function normalizeForDedup(url: string): string {
+      try {
+        const u = new URL(url);
+        // Strip trailing size suffixes from the filename: -NNNxNNN or _NNNxNNN
+        // Also handles -mobile-NNNxNNN, -desktop-NNNxNNN variants.
+        u.pathname = u.pathname
+          .replace(/[-_](?:mobile[-_]|desktop[-_]|hero[-_]|masthead[-_]|large[-_]|small[-_])?(\d+x\d+)(?=-|\.|$)/gi, '')
+          .replace(/[-_]+\./g, '.');
+        u.search = '';  // strip query params like ?w=600
+        return u.toString().toLowerCase();
+      } catch {
+        return url.toLowerCase();
+      }
+    }
+
     const seen = new Set<string>();
+    const seenNormalized = new Set<string>();
     const filtered: ScoredImageCandidate[] = [];
 
     for (const c of rawCandidates.sort((a, b) => b.score - a.score)) {
       if (seen.has(c.url)) continue;
+      const norm = normalizeForDedup(c.url);
+      if (seenNormalized.has(norm)) continue;
       seen.add(c.url);
+      seenNormalized.add(norm);
       if (!c.url.startsWith('http')) continue;
       if (REJECT_PATTERNS.some((p) => p.test(c.url))) continue;
       if (c.width && c.height && (c.width < 300 || c.height < 300)) continue;
