@@ -154,6 +154,68 @@ export function createEnrichmentWorker() {
               height: c.height,
             })));
           }
+          // Search API fallback: when direct crawl finds nothing (e.g. site blocked by Cloudflare),
+          // try Google Images as a last resort before falling back to placeholders.
+          if (chosen.length === 0) {
+            fallbackUsed = true;
+            // eslint-disable-next-line no-console
+            console.log('[enrichment] crawl:empty — trying Search API fallback', { projectId, url: sourceValue });
+            const searchCandidates = await fetchSearchApiImagesForWebsite({
+              websiteUrl: sourceValue,
+              companyName: crawled.companyName,
+            }).catch(() => []);
+            const searchUrls = collectSearchApiCandidateUrls(searchCandidates, 48);
+            if (searchUrls.length > 0) {
+              const urlCandidates = selectBestImageCandidatesDetailed(
+                searchUrls.map((url) => ({ url, source: 'searchapi' as const, score: 0 })),
+                24,
+              ).filter((c) => !isPlaceholderImageUrl(c.url));
+              const downloaded = await downloadAndUploadToR2Concurrently({
+                projectId,
+                urls: urlCandidates,
+                keyPrefix: `projects/${projectId}/enriched-images`,
+                maxAssets: 12,
+                concurrency: 6,
+                totalBudgetMs: 8_000,
+                timeoutMsPerRequest: 2_000,
+                retries: 1,
+              });
+              const searchChosen = selectDistinctAssets(downloaded, 6);
+              if (searchChosen.length > 0) {
+                const searchSceneUrls = composeSceneUrls(
+                  searchChosen.map((c) => c.publicUrl),
+                  placeholderImages,
+                  spec.scenes.length,
+                );
+                spec.scenes = spec.scenes.map((scene, idx) => ({
+                  ...scene,
+                  imageUrl: searchSceneUrls[idx] ?? scene.imageUrl,
+                }));
+                for (const asset of searchChosen) {
+                  const created = await prisma.asset.create({
+                    data: {
+                      projectId,
+                      type: 'image',
+                      source: 'scrape',
+                      originalUrl: `${asset.source}|${asset.sourceUrl}|${asset.contentHash ?? ''}`,
+                      r2Key: asset.r2Key,
+                      mimeType: asset.mimeType,
+                    },
+                    select: { id: true },
+                  });
+                  selectedAssetIds.push(created.id);
+                }
+                await setGenerationMeta(projectId, {
+                  realImageCount: searchChosen.length,
+                  selectedAssetIds,
+                  fallbackUsed,
+                });
+                // eslint-disable-next-line no-console
+                console.log('[enrichment] searchapi:chosen', { projectId, count: searchChosen.length });
+              }
+            }
+          }
+
           if (crawled.logoCandidates[0] && !isPlaceholderImageUrl(crawled.logoCandidates[0]) && !sceneUrls.includes(crawled.logoCandidates[0])) {
             brandLogo = crawled.logoCandidates[0];
           }
