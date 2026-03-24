@@ -168,6 +168,21 @@ export async function scrapePageWithPlaywright(
       }
       await page.waitForLoadState('domcontentloaded', { timeout: 3_000 }).catch(() => {});
       await page.waitForTimeout(1_500).catch(() => {});
+
+      // If still on a challenge page, try navigating again — Cloudflare's JS may
+      // have set a clearance cookie during the first load, allowing the second load
+      // to bypass the challenge entirely.
+      const postChallengeTitle = await page.title().catch(() => '');
+      if (/just a moment|checking your browser|attention required|enable javascript|please wait|ddos-guard|security check/i.test(postChallengeTitle)) {
+        // eslint-disable-next-line no-console
+        console.log('[playwright-scraper] still on challenge after wait, retrying navigation', { title: postChallengeTitle });
+        try {
+          await page.goto(url, { timeout: 12_000, waitUntil: 'load' });
+          await page.waitForTimeout(2_500).catch(() => {});
+        } catch {
+          // best effort — proceed with whatever has rendered
+        }
+      }
     }
 
     // Scroll halfway down to trigger above-the-fold lazy loaders

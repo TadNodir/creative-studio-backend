@@ -114,7 +114,7 @@ export function createEnrichmentWorker() {
             pageConcurrency: 5,
             downloadConcurrency: 6,
             pageTimeoutMs: 2_500,
-            crawlBudgetMs: 15_000,
+            crawlBudgetMs: 45_000,
             downloadTimeoutMs: 2_500,
             keyPrefix: `projects/${projectId}/enriched-images`,
           });
