@@ -554,6 +554,19 @@ export async function screenshotPageSections(
       await page.waitForLoadState('domcontentloaded', { timeout: 1_500 }).catch(() => {});
     }
 
+    // Abort if we landed on a bot-challenge or access-denied page — screenshots
+    // of Cloudflare / PerimeterX / DataDome interstitials are useless as ad images.
+    const pageTitle = await page.title().catch(() => '');
+    const pageText  = await page.evaluate(() => (document.body?.innerText ?? '').slice(0, 400)).catch(() => '');
+    const isBotPage =
+      /just a moment|checking your browser|ddos-guard|verifying you are human|please wait.*moment|working to keep.*safe|security check|enable javascript and cookies|attention required|access denied|you have been blocked|pardon our interruption|human verification|incapsula|perimeterx|datadome/i
+        .test(`${pageTitle} ${pageText}`);
+    if (isBotPage) {
+      // eslint-disable-next-line no-console
+      console.log('[playwright-scraper] screenshots skipped — bot/challenge page detected', { url, pageTitle });
+      return shots; // empty — caller falls through to CSE / placeholders
+    }
+
     // Screenshot at top (hero/above-fold)
     if (shots.length < maxShots) {
       const buf = await page.screenshot({ type: 'png' }).catch(() => null);
