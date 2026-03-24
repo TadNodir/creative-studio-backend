@@ -3,8 +3,9 @@ FROM node:22-bookworm-slim
 ENV DEBIAN_FRONTEND=noninteractive
 WORKDIR /app
 ENV REMOTION_BROWSERS_CACHE=/app/.remotion
+ENV PLAYWRIGHT_BROWSERS_PATH=/app/.playwright-browsers
 
-# Chrome/Remotion runtime dependencies + Chromium browser for Playwright image scraping
+# Shared runtime deps for both Remotion's Chrome and Playwright's managed Chromium
 RUN apt-get update && apt-get install -y --no-install-recommends \
   ca-certificates \
   libasound2 \
@@ -29,16 +30,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   libxrandr2 \
   libatomic1 \
   fonts-liberation \
-  chromium \
   && rm -rf /var/lib/apt/lists/*
 
-# Install dependencies first for better layer caching 
+# Install dependencies first for better layer caching
 COPY package.json package-lock.json ./
 COPY apps/api/package.json apps/api/package.json
 COPY packages/shared/package.json packages/shared/package.json
 COPY apps/api/prisma apps/api/prisma
 
 RUN npm ci
+
+# Download playwright's managed Chromium — more stealthy than apt chromium
+# because playwright patches certain detectable attributes in its binary builds.
+RUN npx playwright install chromium
+
+# Pre-download Remotion's Chrome Headless Shell so the first render job
+# doesn't block on an 86 MB download at runtime.
 RUN mkdir -p /app/.remotion && node -e "import('@remotion/renderer').then((m)=>m.ensureBrowser()).catch((e)=>{console.error(e);process.exit(1);})"
 
 # Copy source and build
@@ -48,5 +55,5 @@ RUN npm run prisma:generate && npm run build
 
 ENV NODE_ENV=production
 
-# Start the BullMQ render worker
+# Start the BullMQ render + enrichment + voice workers
 CMD ["npm", "--workspace", "@vibe/api", "run", "start:worker"]
