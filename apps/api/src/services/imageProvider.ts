@@ -79,9 +79,15 @@ async function fetchGoogleCseImages(query: string, count: number): Promise<strin
     reqUrl.searchParams.set('num', String(Math.min(count, 10)));
 
     const resp = await fetchWithRetry(reqUrl.toString(), { timeoutMs: 5_000, retries: 0 });
-    if (!resp.ok) return [];
+    if (!resp.ok) {
+      // eslint-disable-next-line no-console
+      console.warn('[imageProvider] Google CSE non-OK response', { status: resp.status, query });
+      return [];
+    }
 
     const json = (await resp.json()) as Record<string, unknown>;
+    // eslint-disable-next-line no-console
+    console.log('[imageProvider] Google CSE response', { query, itemCount: Array.isArray(json.items) ? (json.items as unknown[]).length : 0 });
     const items = Array.isArray(json.items) ? (json.items as Record<string, unknown>[]) : [];
 
     return items
@@ -185,7 +191,13 @@ export async function getAdImages(
       const step2Start = Date.now();
       const brand = brandFromUrl(url);
       const query = `${brand} business photos`;
-      const cseUrls = await fetchGoogleCseImages(query, needed).catch(() => [] as string[]);
+      // eslint-disable-next-line no-console
+      console.log('[imageProvider] Step 2 (Google CSE): query', { query, needed });
+      const cseUrls = await fetchGoogleCseImages(query, needed).catch((err: unknown) => {
+        // eslint-disable-next-line no-console
+        console.warn('[imageProvider] Google CSE fetch threw', { error: err instanceof Error ? err.message : String(err) });
+        return [] as string[];
+      });
       for (const u of cseUrls) {
         if (results.length >= TARGET_COUNT) break;
         results.push(u);
