@@ -99,28 +99,6 @@ async function fetchGoogleCseImages(query: string, count: number): Promise<strin
   }
 }
 
-async function extractPageTitle(url: string): Promise<string> {
-  try {
-    const resp = await fetchWithRetry(url, {
-      timeoutMs: 3_000,
-      retries: 0,
-      headers: {
-        'user-agent': 'Mozilla/5.0 (compatible; ImageProviderBot/1.0)',
-        accept: 'text/html',
-      },
-    });
-    if (!resp.ok) return '';
-    const html = await resp.text();
-    const og = html.match(
-      /<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']{1,120})["']/i,
-    )?.[1];
-    const title = html.match(/<title[^>]*>([^<]{1,120})<\/title>/i)?.[1];
-    return (og || title || '').trim();
-  } catch {
-    return '';
-  }
-}
-
 function brandFromUrl(url: string): string {
   try {
     const hostname = new URL(url).hostname.replace(/^www\./i, '');
@@ -205,8 +183,7 @@ export async function getAdImages(
     if (apiKey && cx && budget - elapsed() > 2_000) {
       const needed = TARGET_COUNT - results.length;
       const step2Start = Date.now();
-      const pageTitle = await extractPageTitle(url).catch(() => '');
-      const brand = pageTitle || brandFromUrl(url);
+      const brand = brandFromUrl(url);
       const query = `${brand} business photos`;
       const cseUrls = await fetchGoogleCseImages(query, needed).catch(() => [] as string[]);
       for (const u of cseUrls) {
