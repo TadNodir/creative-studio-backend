@@ -11,7 +11,6 @@ import { resolveBusiness } from './business-resolver.js';
 import { getDeterministicPlaceholderImages } from './placeholders.js';
 import { buildInitialProjectSpec } from './spec-builder.js';
 import { assertProjectSpecMediaUrlsSafe } from './spec-security.js';
-import { fetchSearchApiImagesForWebsite } from './searchApiImages.js';
 import { crawlWebsiteForDistinctImages } from './url-crawl-images.js';
 import {
   downloadAndUploadToR2Concurrently,
@@ -35,20 +34,6 @@ import {
   hasOpenAiConfig,
   synthesizeVoiceWithElevenLabs,
 } from './ai-voice.js';
-
-function collectSearchApiCandidateUrls(
-  candidates: Array<{ originalUrl: string; thumbnailUrl?: string }>,
-  max = 48,
-): string[] {
-  const unique = new Set<string>();
-  for (const candidate of candidates) {
-    const value = String(candidate.originalUrl || '').trim();
-    if (!value || isPlaceholderImageUrl(value)) continue;
-    unique.add(value);
-    if (unique.size >= max) return [...unique];
-  }
-  return [...unique];
-}
 
 function sanitizeLogoCandidateUrls(
   candidates: Array<string | undefined>,
@@ -345,21 +330,6 @@ export async function generateProjectFromBusiness(input: { query?: string; place
 
   const fallbackImages = await getDeterministicPlaceholderImages(sourceValue, 6);
   let imageSources = selectBestImageCandidates(result.resolved.photoUrls ?? [], 36);
-  if (imageSources.length < 6 && result.resolved.websiteUrl?.trim()) {
-      try {
-        const searchApiWebsiteCandidates = await fetchSearchApiImagesForWebsite({
-          websiteUrl: result.resolved.websiteUrl,
-          companyName: result.resolved.companyName,
-        });
-        const searchApiWebsiteUrls = collectSearchApiCandidateUrls(searchApiWebsiteCandidates, 48);
-        imageSources = selectBestImageCandidates([
-          ...imageSources,
-          ...searchApiWebsiteUrls,
-        ], 36);
-      } catch {
-        // best effort
-      }
-  }
   imageSources = await headCheckCandidatesWithinBudget(imageSources, 2_000);
   const downloaded = imageSources.length > 0
     ? await downloadAndUploadToR2Concurrently({

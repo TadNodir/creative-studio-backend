@@ -5,7 +5,6 @@ import { ENRICHMENT_QUEUE_NAME, type EnrichmentQueueJob } from '../lib/queue.js'
 import { prisma } from '../lib/prisma.js';
 import { resolveBusiness } from '../services/business-resolver.js';
 import { getDeterministicPlaceholderImages } from '../services/placeholders.js';
-import { fetchSearchApiImagesForWebsite } from '../services/searchApiImages.js';
 import { crawlWebsiteForDistinctImages } from '../services/url-crawl-images.js';
 import { getAdImages } from '../services/imageProvider.js';
 import {
@@ -40,20 +39,6 @@ function composeSceneUrls(realUrls: string[], placeholders: string[], count = 6)
   const missing = Math.max(0, count - uniqueReal.length);
   if (missing === 0) return uniqueReal;
   return [...uniqueReal, ...placeholders.slice(0, missing)];
-}
-
-function collectSearchApiCandidateUrls(
-  candidates: Array<{ originalUrl: string; thumbnailUrl?: string }>,
-  max = 48,
-): string[] {
-  const unique = new Set<string>();
-  for (const candidate of candidates) {
-    const value = String(candidate.originalUrl || '').trim();
-    if (!value || isPlaceholderImageUrl(value)) continue;
-    unique.add(value);
-    if (unique.size >= max) return [...unique];
-  }
-  return [...unique];
 }
 
 function sanitizeLogoCandidateUrls(
@@ -102,6 +87,7 @@ export function createEnrichmentWorker() {
       let accentColor = spec.tracks.bottomBanner.accentColor;
       let fallbackUsed = false;
       let selectedAssetIds: string[] = [];
+      let businessWebsiteUrl = '';
       const placeholderImages = await getDeterministicPlaceholderImages(sourceValue, 6);
 
       if (sourceType === 'url') {
@@ -133,7 +119,7 @@ export function createEnrichmentWorker() {
           fallbackUsed = chosen.length < 6;
 
           // Fill remaining slots via the imageProvider fallback pipeline
-          // (page screenshots → Google CSE → branded SVG placeholders).
+          // (page screenshots → SerpAPI Google Images → branded SVG placeholders).
           // Only fires when the crawl returned fewer than 6 real images.
           let supplementaryUrls: string[] = [];
           if (chosen.length < 6) {
@@ -223,7 +209,10 @@ export function createEnrichmentWorker() {
           if (business.resolved?.logoUrl && !isPlaceholderImageUrl(business.resolved.logoUrl) && !sceneUrls.includes(business.resolved.logoUrl)) {
             brandLogo = business.resolved.logoUrl;
           }
-          if (!brandLogo && business.resolved?.websiteUrl?.trim()) {
+          if (business.resolved?.websiteUrl?.trim()) {
+            businessWebsiteUrl = business.resolved.websiteUrl.trim();
+          }
+          if (!brandLogo && businessWebsiteUrl) {
             try {
               const { html, finalUrl } = await fetchHtmlWithBudget(business.resolved.websiteUrl, 1_800);
               const parsed = extractOgAndJsonLd(html, finalUrl);
@@ -231,24 +220,6 @@ export function createEnrichmentWorker() {
               else if (parsed.ogImage) brandLogo = parsed.ogImage;
             } catch {
               // best effort
-            }
-          }
-          if (candidates.length < 6 && business.resolved?.websiteUrl?.trim()) {
-            const websiteCandidates = await fetchSearchApiImagesForWebsite({
-              websiteUrl: business.resolved.websiteUrl,
-              companyName: business.resolved.companyName,
-            }).catch(() => []);
-            const websiteCandidateUrls = collectSearchApiCandidateUrls(websiteCandidates, 48);
-            if (websiteCandidateUrls.length > 0) {
-              fallbackUsed = true;
-              candidates = selectBestImageCandidatesDetailed([
-                ...candidates,
-                ...websiteCandidateUrls.map((candidate) => ({
-                  url: candidate,
-                  source: 'searchapi' as const,
-                  score: 0,
-                })),
-              ], 24).filter((c) => !isPlaceholderImageUrl(c.url));
             }
           }
         } catch {
@@ -273,16 +244,38 @@ export function createEnrichmentWorker() {
 
         chosenCount = chosen.length;
 
+        // Fill remaining slots via the imageProvider fallback pipeline
+        // (page screenshots → SerpAPI Google Images → branded SVG placeholders).
+        // Only fires when Google Places returned fewer than 6 real images.
+        let supplementaryUrls: string[] = [];
+        if (chosen.length < 6 && businessWebsiteUrl) {
+          try {
+            supplementaryUrls = await getAdImages(businessWebsiteUrl, {
+              projectId,
+              timeoutMs: 15_000,
+            });
+            // eslint-disable-next-line no-console
+            console.log('[enrichment] imageProvider:gap-fill (business)', {
+              projectId,
+              placesImages: chosen.length,
+              supplementaryCount: supplementaryUrls.length,
+            });
+          } catch (err) {
+            // eslint-disable-next-line no-console
+            console.warn('[enrichment] imageProvider:failed (business)', {
+              projectId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+          if (supplementaryUrls.length > 0) fallbackUsed = true;
+        }
+
+        const combinedUrls = [
+          ...chosen.map((c) => c.publicUrl),
+          ...supplementaryUrls,
+        ];
+
         if (chosen.length > 0) {
-          const sceneUrls = composeSceneUrls(
-            chosen.map((c) => c.publicUrl),
-            placeholderImages,
-            spec.scenes.length,
-          );
-          spec.scenes = spec.scenes.map((scene, idx) => ({
-            ...scene,
-            imageUrl: sceneUrls[idx] ?? scene.imageUrl,
-          }));
           // eslint-disable-next-line no-console
           console.log('[enrichment] chosenImages', chosen.map((c) => ({
             url: c.sourceUrl,
@@ -305,7 +298,14 @@ export function createEnrichmentWorker() {
             });
             selectedAssetIds.push(created.id);
           }
+        }
 
+        if (combinedUrls.length > 0) {
+          const sceneUrls = composeSceneUrls(combinedUrls, placeholderImages, spec.scenes.length);
+          spec.scenes = spec.scenes.map((scene, idx) => ({
+            ...scene,
+            imageUrl: sceneUrls[idx] ?? scene.imageUrl,
+          }));
           await setGenerationMeta(projectId, {
             realImageCount: chosen.length,
             selectedAssetIds,

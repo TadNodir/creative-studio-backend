@@ -5,12 +5,12 @@
  * Playwright is intentionally NOT re-run here — it already ran in url-crawl-images.ts.
  *
  * Step 1: Page screenshots → R2 (graceful skip if R2 unavailable)
- * Step 2: Google Custom Search Images API (skipped if env vars absent)
+ * Step 2: SerpAPI Google Images Light (skipped if SERPAPI_KEY absent)
  * Step 3: Branded SVG placeholder data: URIs (always succeeds)
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { fetchWithRetry } from '../lib/http.js';
-import { uploadBufferToR2 } from '../lib/r2.js';
+import { downloadUrlToR2, uploadBufferToR2 } from '../lib/r2.js';
 import { screenshotPageSections } from './playwright-image-scraper.js';
 
 const TARGET_COUNT = 6;
@@ -64,41 +64,39 @@ async function uploadGracefully(
   }
 }
 
-async function fetchGoogleCseImages(query: string, count: number): Promise<string[]> {
-  const apiKey = process.env.GOOGLE_CSE_API_KEY?.trim();
-  const cx = process.env.GOOGLE_CSE_CX?.trim();
-  if (!apiKey || !cx) return [];
+async function fetchSerpApiImages(query: string, count: number): Promise<string[]> {
+  const apiKey = process.env.SERPAPI_KEY?.trim();
+  if (!apiKey) return [];
 
   try {
-    const reqUrl = new URL('https://www.googleapis.com/customsearch/v1');
-    reqUrl.searchParams.set('key', apiKey);
-    reqUrl.searchParams.set('cx', cx);
-    reqUrl.searchParams.set('searchType', 'image');
+    const reqUrl = new URL('https://serpapi.com/search');
+    reqUrl.searchParams.set('engine', 'google_images_light');
     reqUrl.searchParams.set('q', query);
-    reqUrl.searchParams.set('imgSize', 'large');
-    reqUrl.searchParams.set('num', String(Math.min(count, 10)));
+    reqUrl.searchParams.set('image_type', 'photo');
+    reqUrl.searchParams.set('safe', 'active');
+    reqUrl.searchParams.set('api_key', apiKey);
 
     const resp = await fetchWithRetry(reqUrl.toString(), { timeoutMs: 5_000, retries: 0 });
     if (!resp.ok) {
       // eslint-disable-next-line no-console
-      console.warn('[imageProvider] Google CSE non-OK response', { status: resp.status, query });
+      console.warn('[imageProvider] SerpAPI non-OK response', { status: resp.status, query });
       return [];
     }
 
     const json = (await resp.json()) as Record<string, unknown>;
+    const items = Array.isArray(json.images_results)
+      ? (json.images_results as Record<string, unknown>[])
+      : [];
     // eslint-disable-next-line no-console
-    console.log('[imageProvider] Google CSE response', { query, itemCount: Array.isArray(json.items) ? (json.items as unknown[]).length : 0 });
-    const items = Array.isArray(json.items) ? (json.items as Record<string, unknown>[]) : [];
+    console.log('[imageProvider] SerpAPI response', { query, itemCount: items.length });
 
     return items
-      .filter((item) => {
-        if (typeof item.image !== 'object' || !item.image) return true;
-        const imgMeta = item.image as Record<string, unknown>;
-        const w = Number(imgMeta.width ?? 0);
-        return w === 0 || w >= 400;
-      })
-      .map((item) => String(item.link ?? ''))
+      .map((item) => String(item.original ?? ''))
       .filter((u) => /^https?:\/\//i.test(u))
+      .filter((u) => {
+        // Skip obviously small/thumbnail images based on URL patterns
+        return !/thumbs?\.|thumbnail|\.gif(\?|$)/i.test(u);
+      })
       .slice(0, count);
   } catch {
     return [];
@@ -131,7 +129,7 @@ export interface GetAdImagesOptions {
  *
  * Pipeline order:
  *   1. Page screenshots uploaded to R2 (graceful skip if R2 unavailable)
- *   2. Google Custom Search Images API (skipped if env vars absent)
+ *   2. SerpAPI Google Images Light (skipped if SERPAPI_KEY absent)
  *   3. Branded SVG placeholder data: URIs (always succeeds)
  */
 export async function getAdImages(
@@ -182,34 +180,44 @@ export async function getAdImages(
 
   if (results.length >= TARGET_COUNT) return results.slice(0, TARGET_COUNT);
 
-  // ── Step 2: Google Custom Search Images ───────────────────────────────────
+  // ── Step 2: SerpAPI Google Images Light ───────────────────────────────────
   {
-    const apiKey = process.env.GOOGLE_CSE_API_KEY?.trim();
-    const cx = process.env.GOOGLE_CSE_CX?.trim();
-    if (apiKey && cx && budget - elapsed() > 2_000) {
+    const apiKey = process.env.SERPAPI_KEY?.trim();
+    if (apiKey && budget - elapsed() > 2_000) {
       const needed = TARGET_COUNT - results.length;
       const step2Start = Date.now();
       const brand = brandFromUrl(url);
       const query = `${brand} business photos`;
       // eslint-disable-next-line no-console
-      console.log('[imageProvider] Step 2 (Google CSE): query', { query, needed });
-      const cseUrls = await fetchGoogleCseImages(query, needed).catch((err: unknown) => {
+      console.log('[imageProvider] Step 2 (SerpAPI): query', { query, needed });
+      const serpUrls = await fetchSerpApiImages(query, needed).catch((err: unknown) => {
         // eslint-disable-next-line no-console
-        console.warn('[imageProvider] Google CSE fetch threw', { error: err instanceof Error ? err.message : String(err) });
+        console.warn('[imageProvider] SerpAPI fetch threw', { error: err instanceof Error ? err.message : String(err) });
         return [] as string[];
       });
-      for (const u of cseUrls) {
+      for (const u of serpUrls) {
         if (results.length >= TARGET_COUNT) break;
-        results.push(u);
+        try {
+          const uploaded = await downloadUrlToR2(u, keyPrefix, {
+            maxBytes: 10 * 1024 * 1024,
+            allowedMimePrefixes: ['image/'],
+            timeoutMs: 3_000,
+            retries: 0,
+          });
+          results.push(uploaded.publicUrl);
+        } catch {
+          // R2 unavailable or hotlink blocked — use raw URL as fallback
+          results.push(u);
+        }
       }
       // eslint-disable-next-line no-console
       console.log(
-        `[imageProvider] Step 2 (Google CSE): ${results.length}/${TARGET_COUNT} in ${Date.now() - step2Start}ms`,
+        `[imageProvider] Step 2 (SerpAPI): ${results.length}/${TARGET_COUNT} in ${Date.now() - step2Start}ms`,
       );
     } else {
       // eslint-disable-next-line no-console
       console.log(
-        `[imageProvider] Step 2 (Google CSE): skipped (key=${!!apiKey}, cx=${!!cx})`,
+        `[imageProvider] Step 2 (SerpAPI): skipped (key=${!!process.env.SERPAPI_KEY?.trim()})`,
       );
     }
   }

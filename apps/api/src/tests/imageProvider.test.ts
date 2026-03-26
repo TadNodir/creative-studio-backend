@@ -20,7 +20,7 @@ process.env.R2_BUCKET ??= 'test-bucket';
 process.env.R2_PUBLIC_BASE_URL ??= 'https://cdn.example.com';
 process.env.OPENAI_API_KEY ??= 'test';
 process.env.ELEVENLABS_API_KEY ??= 'test';
-// Intentionally NOT setting GOOGLE_CSE_API_KEY / GOOGLE_CSE_CX to test graceful skip
+// Intentionally NOT setting SERPAPI_KEY to test graceful skip
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -207,20 +207,17 @@ describe('getAdImages pipeline', { concurrency: 1 }, () => {
     });
   }
 
-  // ── Extra: graceful skip when Google CSE env vars absent ──────────────────
-  it('skips Google CSE gracefully when env vars absent', { timeout: 35_000 }, async () => {
-    const savedKey = process.env.GOOGLE_CSE_API_KEY;
-    const savedCx = process.env.GOOGLE_CSE_CX;
-    delete process.env.GOOGLE_CSE_API_KEY;
-    delete process.env.GOOGLE_CSE_CX;
+  // ── Extra: graceful skip when SERPAPI_KEY absent ───────────────────────────
+  it('skips SerpAPI gracefully when SERPAPI_KEY absent', { timeout: 35_000 }, async () => {
+    const savedKey = process.env.SERPAPI_KEY;
+    delete process.env.SERPAPI_KEY;
 
     try {
       const images = await getAdImages('https://example.com', { timeoutMs: 20_000 });
-      assert.equal(images.length, TARGET_COUNT, 'should return 6 images without Google CSE');
+      assert.equal(images.length, TARGET_COUNT, 'should return 6 images without SerpAPI');
       assert.ok(images.every(isValidImageReference), 'all items must be valid image references');
     } finally {
-      if (savedKey !== undefined) process.env.GOOGLE_CSE_API_KEY = savedKey;
-      if (savedCx !== undefined) process.env.GOOGLE_CSE_CX = savedCx;
+      if (savedKey !== undefined) process.env.SERPAPI_KEY = savedKey;
     }
   });
 });
