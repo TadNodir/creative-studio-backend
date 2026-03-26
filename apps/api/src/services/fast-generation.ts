@@ -964,7 +964,7 @@ function normalizeImageUrlForDedup(url: string): string | null {
 }
 
 async function searchViaSerpApi(query: string): Promise<string[]> {
-  const apiKey = getEnv().SERPAPI_API_KEY?.trim();
+  const apiKey = getEnv().SERPAPI_KEY?.trim();
   if (!apiKey) return [];
   const url = new URL('https://serpapi.com/search.json');
   url.searchParams.set('engine', 'google_images');

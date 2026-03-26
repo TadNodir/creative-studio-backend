@@ -214,7 +214,7 @@ export function createEnrichmentWorker() {
           }
           if (!brandLogo && businessWebsiteUrl) {
             try {
-              const { html, finalUrl } = await fetchHtmlWithBudget(business.resolved.websiteUrl, 1_800);
+              const { html, finalUrl } = await fetchHtmlWithBudget(businessWebsiteUrl, 1_800);
               const parsed = extractOgAndJsonLd(html, finalUrl);
               if (parsed.logoCandidates?.[0]) brandLogo = parsed.logoCandidates[0];
               else if (parsed.ogImage) brandLogo = parsed.ogImage;
