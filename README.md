@@ -31,6 +31,67 @@ packages/
     validators/projectSpec.zod.ts
 ```
 
+## Architecture
+
+The backend turns a website URL or business name into a short video ad. It runs as two Node/TypeScript processes from one codebase: a Fastify API and a background worker. They communicate through BullMQ queues in Redis and share a Postgres database.
+
+```txt
+Frontend ──HTTP──> API (Fastify) ──BullMQ jobs──> Redis ──> Worker
+                     │                                      ├─ enrichment (concurrency 2)
+                     │                                      ├─ voice      (concurrency 2)
+                     │                                      └─ render     (concurrency 1)
+                     └────────> Postgres + Cloudflare R2 <──────┘
+```
+
+### ProjectSpec
+
+Each video is described by one JSON document, the `ProjectSpec`: format, scenes, banner, end screen, QR code, music and voice. The API creates it, the workers improve it, the editor changes it, and Remotion renders it to MP4.
+
+- Type: [`projectSpec.ts`](packages/shared/types/projectSpec.ts)
+- Validator: [`projectSpec.zod.ts`](packages/shared/validators/projectSpec.zod.ts)
+- Storage: `Project.specJson` in Postgres
+
+### Generation flow
+
+1. **Draft (during the request):** The API checks the URL and scrapes the site with a short time budget. It fills any missing image slots (6 in total) with placeholders, saves the spec, queues the enrichment, voice and preview render jobs, and returns the draft.
+2. **Enrichment (worker):** Scrapes again with a longer budget. Remaining gaps are filled from page screenshots, then SerpAPI images (if `SERPAPI_KEY` is set), then branded placeholders.
+3. **Voice (worker):** OpenAI writes the script and ElevenLabs converts it to an MP3.
+4. **Render (worker):** Remotion renders the MP4 and uploads it to R2. Previews are 960×540; final exports use the size in the spec.
+
+The three jobs run independently, so they can overlap or finish in any order.
+
+Business generation follows the same flow but gets its initial data from Google Places, or from mock data when `GOOGLE_PLACES_API_KEY` is not set. An ambiguous query returns a list of candidates instead of a project.
+
+Clients can poll `GET /api/projects/:projectId/status` for generation progress and `GET /api/renders/:renderJobId` for render progress.
+
+### Code layout
+
+| Location | Role |
+| --- | --- |
+| [`apps/api/src/index.ts`](apps/api/src/index.ts) | API entry point |
+| [`apps/api/src/worker.ts`](apps/api/src/worker.ts) | Worker entry point |
+| [`apps/api/src/routes/`](apps/api/src/routes/) | HTTP endpoints and input validation |
+| [`apps/api/src/services/`](apps/api/src/services/) | Business logic: scraping, AI, spec building, rendering |
+| [`apps/api/src/workers/`](apps/api/src/workers/) | Queue consumers |
+| [`apps/api/src/lib/`](apps/api/src/lib/) | Redis, R2, queues, safe HTTP, signing, idempotency |
+| [`apps/api/remotion/`](apps/api/remotion/) | Video template (React) |
+| [`packages/shared/`](packages/shared/) | `ProjectSpec` type and validator |
+
+### Data stores
+
+| Store | Contents |
+| --- | --- |
+| Postgres | Projects, assets and render jobs ([schema](apps/api/prisma/schema.prisma)) |
+| Redis | Queues, caches, idempotency keys, and generation status (expires after 24 hours) |
+| Cloudflare R2 | Images, logos, audio and rendered videos |
+
+### Known limitations
+
+- **No user accounts or project ownership.** Anyone with a project ID can read or edit that project.
+- **Concurrent spec updates can be lost.** The editor and workers each overwrite the whole spec. Enrichment preserves newer voice data but can overwrite user edits made while it runs, and the voice worker can overwrite enriched images.
+- **The first preview can be outdated.** It is queued alongside enrichment, and enrichment does not queue a new preview when it finishes.
+- **`REQUIRE_SIGNED_EXPORTS=false` enables signing.** The value is parsed with `z.coerce.boolean()`, which treats any non-empty string as true. Leave the variable unset to disable signing.
+
 ## Environment Variables
 
 Copy `.env.example` to `.env` and fill values:
